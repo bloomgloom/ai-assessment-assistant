@@ -217,6 +217,22 @@ export async function initDb(): Promise<void> {
       UNIQUE(student_id, content_type, domain)
     );
 
+    CREATE TABLE IF NOT EXISTS score_history (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id       TEXT    NOT NULL UNIQUE,
+      student_id     INTEGER NOT NULL REFERENCES class_students(id) ON DELETE CASCADE,
+      domain         TEXT    NOT NULL DEFAULT '',
+      item_name      TEXT    NOT NULL DEFAULT '',
+      previous_score TEXT    NOT NULL DEFAULT '',
+      new_score      TEXT    NOT NULL DEFAULT '',
+      source         TEXT    NOT NULL DEFAULT 'manual' CHECK(source IN ('llm', 'manual', 'restore', 'system')),
+      reason         TEXT    NOT NULL DEFAULT '',
+      created_at     TEXT    DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_score_history_student_domain_item
+      ON score_history(student_id, domain, item_name, created_at, id);
+
     CREATE TABLE IF NOT EXISTS written_exam_files (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       class_id    INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
@@ -379,6 +395,7 @@ export async function initDb(): Promise<void> {
   await ensureColumn('subject_plan_settings', 'comprehensive_chat', "TEXT NOT NULL DEFAULT '[]'");
   await migrateGeneratedContentTypes();
   await migrateAiBatchJobsContentTypes();
+  await seedExistingScoreHistory();
 
   // domain_eval.excel_col → score 마이그레이션
   await ensureRenameColumn('domain_eval', 'excel_col', 'score');
@@ -415,6 +432,43 @@ export async function initDb(): Promise<void> {
   await migrateStoredUploadPaths();
 
   initialized = true;
+}
+
+async function seedExistingScoreHistory(): Promise<void> {
+  const rows = await queryAll<{ student_id: number; domain: string; content: string; updated_at: string }>(
+    `SELECT student_id, domain, content, updated_at
+     FROM generated_content
+     WHERE content_type='scoring'`
+  );
+  for (const row of rows) {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(row.content || '{}') as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const reasons = parsed.__reasons && typeof parsed.__reasons === 'object'
+      ? parsed.__reasons as Record<string, unknown>
+      : {};
+    for (const [itemName, value] of Object.entries(parsed)) {
+      if (itemName === 'total' || itemName.startsWith('__')) continue;
+      const reason = String(reasons[itemName] ?? '').trim();
+      if (!reason) continue;
+      const existing = await queryOne<{ id: number }>(
+        `SELECT id FROM score_history
+         WHERE student_id=? AND domain=? AND item_name=?
+         LIMIT 1`,
+        [row.student_id, row.domain, itemName]
+      );
+      if (existing) continue;
+      await execute(
+        `INSERT INTO score_history(
+           event_id, student_id, domain, item_name, previous_score, new_score, source, reason, created_at
+         ) VALUES(lower(hex(randomblob(16))),?,?,?,?,?,'llm',?,COALESCE(?,datetime('now')))`,
+        [row.student_id, row.domain, itemName, '', String(value ?? ''), reason, row.updated_at]
+      );
+    }
+  }
 }
 
 async function migrateStoredUploadPaths(): Promise<void> {

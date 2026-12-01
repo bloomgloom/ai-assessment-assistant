@@ -1,11 +1,11 @@
-import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { recordsApi, criteriaApi, classesApi, aiApi, settingsApi, activityApi } from '../../lib/api';
 import { useAiBatchStore } from '../../stores/aiBatchStore';
 import { useRecordsUnsavedStore } from '../../stores/recordsUnsavedStore';
 import { Loader2, PanelLeftClose, PanelLeftOpen, Trash2 } from 'lucide-react';
 import { RECORDS_GUIDE_KEY, RECORDS_LAST_CLASS_KEY, RECORDS_PAGE_TEXT, RECORDS_VIEW_PREFS_PREFIX, SUBJECT_COMPREHENSIVE_DOMAIN } from './constants';
 import { RecordsCollapsedTree } from './RecordsCollapsedTree';
-import { ClassItem, ContentItem, EvalItem, RecordsTreeNode, ScoringContent, SpellcheckResult, Student, WrittenExam, WrittenExamScore } from './types';
+import { ClassItem, ContentItem, EvalItem, RecordsTreeNode, ScoreHistoryItem, ScoringContent, SpellcheckResult, Student, WrittenExam, WrittenExamScore } from './types';
 import { useRecordsHeader } from './useRecordsHeader';
 import { useAiEnabled } from '../../hooks/useAiEnabled';
 import { useRecordsTree } from './useRecordsTree';
@@ -20,48 +20,11 @@ import { RecordsFrozenHeader, RecordsFrozenStudentCells, recordsFrozenLayout } f
 import { ClaudeBatchResultsDialog, type ClaudeBatchResultJob } from '../../components/common/ClaudeBatchResultsDialog';
 import { bulkExistingPolicyActions, isExistingArtifactsConflict, type BulkExistingPolicy } from '../../lib/bulkArtifactImport';
 import { hasSaveChanges } from '../../lib/saveChanges';
+import { ScoringReasonPopover } from './ScoringReasonPopover';
 
 const ArtifactViewer = lazy(() => import('../../components/ArtifactViewer'));
 
 const RECORD_TEXTAREA_MIN_HEIGHT = 80;
-
-function ScoringReasonTooltip({ reason, disabled, children }: { reason: string; disabled: boolean; children: ReactNode }) {
-  const anchorRef = useRef<HTMLDivElement>(null);
-  const tooltipRef = useRef<HTMLDivElement>(null);
-  const [placement, setPlacement] = useState({ above: false, maxHeight: 320 });
-
-  const updatePlacement = useCallback(() => {
-    const anchor = anchorRef.current;
-    const tooltip = tooltipRef.current;
-    if (!anchor || !tooltip) return;
-    const anchorRect = anchor.getBoundingClientRect();
-    const scrollContainer = anchor.closest('.records-table-scroll-container');
-    const containerRect = scrollContainer?.getBoundingClientRect();
-    const top = Math.max(0, containerRect?.top ?? 0);
-    const bottom = Math.min(window.innerHeight, containerRect?.bottom ?? window.innerHeight);
-    const aboveSpace = Math.max(0, anchorRect.top - top - 8);
-    const belowSpace = Math.max(0, bottom - anchorRect.bottom - 8);
-    const desiredHeight = Math.min(320, tooltip.scrollHeight);
-    const above = belowSpace < desiredHeight && aboveSpace > belowSpace;
-    setPlacement({ above, maxHeight: Math.max(80, Math.min(320, above ? aboveSpace : belowSpace)) });
-  }, []);
-
-  return (
-    <div ref={anchorRef} className="group/reason relative" onMouseEnter={updatePlacement} onFocusCapture={updatePlacement}>
-      {children}
-      {reason && !disabled && (
-        <div
-          ref={tooltipRef}
-          className={`pointer-events-auto absolute left-1/2 z-50 invisible w-72 -translate-x-1/2 overflow-auto rounded-md border border-amber-200 bg-amber-50 p-3 text-left text-xs leading-relaxed text-amber-950 opacity-0 shadow-lg ring-1 ring-amber-100 group-hover/reason:visible group-hover/reason:opacity-100 group-focus-within/reason:visible group-focus-within/reason:opacity-100 ${placement.above ? 'bottom-full mb-2' : 'top-full mt-2'}`}
-          style={{ maxHeight: placement.maxHeight }}
-        >
-          <div className="mb-1 text-[11px] font-semibold text-amber-700">AI 판단 이유</div>
-          <div className="whitespace-pre-wrap">{reason}</div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 function getDomainColumnDefaultWidth(type: string) {
   if (type === 'comments' || type === 'comments_item') return 200;
@@ -195,6 +158,10 @@ export function useRecordsPage() {
   const [writtenExams, setWrittenExams] = useState<WrittenExam[]>([]);
   const [writtenScores, setWrittenScores] = useState<Record<string, string>>({});
   const [savedWrittenScores, setSavedWrittenScores] = useState<Record<string, string>>({});
+  const [scoreHistories, setScoreHistories] = useState<ScoreHistoryItem[]>([]);
+  const [activeScoreReason, setActiveScoreReason] = useState<string | null>(null);
+  const [manualScoreReasons, setManualScoreReasons] = useState<Record<string, string>>({});
+  const [manualScoreEdits, setManualScoreEdits] = useState<Set<string>>(new Set());
   const [activitySummaries, setActivitySummaries] = useState<Record<number, string>>({});
 
   const [saving, setSaving] = useState(false);
@@ -231,7 +198,7 @@ export function useRecordsPage() {
     handleColumnResizeStart: handleResizeStart,
     renderCellResizeHandles,
     handleKeyNavigation: handleKeyNav,
-  } = useResizableTable<number>({ defaultRowHeight: RECORD_TEXTAREA_MIN_HEIGHT });
+  } = useResizableTable<number>({ storageKey: 'records', defaultRowHeight: RECORD_TEXTAREA_MIN_HEIGHT });
   const aiBatchJob = useAiBatchStore(state => state.currentJob);
   const claudeBatchJobs = useAiBatchStore(state => state.claudeBatchJobs);
   const aiBatchUpdates = useAiBatchStore(state => state.updates);
@@ -251,6 +218,14 @@ export function useRecordsPage() {
       || stableContentStringify(writtenScores) !== stableContentStringify(savedWrittenScores),
     [contents, savedContents, writtenScores, savedWrittenScores]
   );
+  const scoreHistoriesByCell = useMemo(() => {
+    const grouped: Record<string, ScoreHistoryItem[]> = {};
+    for (const item of scoreHistories) {
+      const key = `${item.student_id}||${item.domain}||${item.item_name}`;
+      (grouped[key] ||= []).push(item);
+    }
+    return grouped;
+  }, [scoreHistories]);
   useEffect(() => {
     let cancelled = false;
     settingsApi.get()
@@ -361,10 +336,11 @@ export function useRecordsPage() {
     setCommentsItemsMap(siMap);
 
     // Load all content
-    const [cr, wr, ar] = await Promise.all([
+    const [cr, wr, ar, hr] = await Promise.all([
       fetch(`/api/records/classes/${c.id}/content`),
       recordsApi.getWrittenExams(c.id),
       activityApi.getSemesterSummaries(c.id),
+      recordsApi.getScoreHistory(c.id),
     ]);
     const cData = await cr.json() as ContentItem[];
     const map: Record<string, any> = {};
@@ -379,6 +355,9 @@ export function useRecordsPage() {
     setWrittenExams(writtenData.exams || []);
     setWrittenScores(writtenScoreMap);
     setSavedWrittenScores(writtenScoreMap);
+    setScoreHistories(hr.data || []);
+    setManualScoreReasons({});
+    setManualScoreEdits(new Set());
     setActivitySummaries(Object.fromEntries((ar.data || []).map((item: any) => [Number(item.student_id), String(item.summary || '')])));
     setContents(map);
     setSavedContents(map);
@@ -555,6 +534,59 @@ export function useRecordsPage() {
       }
 
       return { ...prev, [key]: newObj };
+    });
+  };
+
+  const updateScoringScore = (studentId: number, domain: string, field: string, value: string) => {
+    const contentKey = `${studentId}_scoring_${domain}`;
+    const editKey = `${contentKey}||${field}`;
+    const isChanged = normalizeStoredValue(savedContents[contentKey]?.[field]) !== normalizeStoredValue(value);
+    setManualScoreEdits(prev => {
+      const next = new Set(prev);
+      if (isChanged) next.add(editKey);
+      else next.delete(editKey);
+      return next;
+    });
+    setManualScoreReasons(prev => {
+      if (isChanged || !(editKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[editKey];
+      return next;
+    });
+    setContents(prev => {
+      const current = prev[contentKey] || {};
+      const nextReasons = { ...(current.__reasons || {}) };
+      if (isChanged) {
+        delete nextReasons[field];
+      } else {
+        const savedReason = savedContents[contentKey]?.__reasons?.[field];
+        if (savedReason) nextReasons[field] = savedReason;
+        else delete nextReasons[field];
+      }
+      const newObj = { ...current, [field]: value, __reasons: nextReasons };
+      let total = 0;
+      let base = 0;
+      (evalItemsMap[domain] || []).forEach(item => {
+        if (item.item_type === 'formula') base = Number(item.score) || 0;
+        else total += Number(newObj[item.name]) || 0;
+      });
+      newObj.total = total + base;
+      return { ...prev, [contentKey]: newObj };
+    });
+  };
+
+  const updateManualScoreReason = (contentKey: string, field: string, reason: string) => {
+    const editKey = `${contentKey}||${field}`;
+    setManualScoreReasons(prev => ({ ...prev, [editKey]: reason }));
+    setContents(prev => {
+      const current = prev[contentKey] || {};
+      return {
+        ...prev,
+        [contentKey]: {
+          ...current,
+          __reasons: { ...(current.__reasons || {}), [field]: reason },
+        },
+      };
     });
   };
 
@@ -800,6 +832,11 @@ export function useRecordsPage() {
   const handleSaveAll = async () => {
     if (!selectedClass) return;
     if (!hasSaveChanges(isDirty)) return;
+    const missingReason = [...manualScoreEdits].find(key => !String(manualScoreReasons[key] || '').trim());
+    if (missingReason) {
+      alert('수정한 점수 칸에 마우스를 잠시 올리거나 F2를 눌러 사유를 입력해주세요.');
+      return;
+    }
     setSaving(true);
     try {
       const promises = [];
@@ -853,11 +890,25 @@ export function useRecordsPage() {
             const key = `${s.id}_${type}_${d.name}`;
             if (contents[key]) {
               savedKeys.push(key);
+              const scoreChanges = type === 'scoring'
+                ? Object.fromEntries((evalItemsMap[d.name] || [])
+                  .filter(item => item.item_type === 'llm')
+                  .filter(item => isContentFieldDirty(key, item.name) || isScoringReasonDirty(key, item.name))
+                  .map(item => {
+                    const editKey = `${key}||${item.name}`;
+                    const source = manualScoreEdits.has(editKey) ? 'manual' as const : 'llm' as const;
+                    const reason = source === 'manual'
+                      ? String(manualScoreReasons[editKey] || '').trim()
+                      : String((contents[key] as ScoringContent).__reasons?.[item.name] || '').trim();
+                    return [item.name, { source, reason }];
+                  }))
+                : undefined;
               promises.push(
                 recordsApi.saveStudentContent(s.id, {
                   content_type: type,
                   domain: d.name,
-                  content: JSON.stringify(contents[key])
+                  content: JSON.stringify(contents[key]),
+                  ...(scoreChanges && Object.keys(scoreChanges).length ? { score_changes: scoreChanges } : {}),
                 })
               );
             }
@@ -883,12 +934,16 @@ export function useRecordsPage() {
         }
       }
       await Promise.all(promises);
+      const historyResponse = await recordsApi.getScoreHistory(selectedClass.id);
+      setScoreHistories(historyResponse.data || []);
       setSavedContents(prev => {
         const next = { ...prev };
         for (const key of savedKeys) next[key] = contents[key];
         return next;
       });
       setSavedWrittenScores(writtenScores);
+      setManualScoreReasons({});
+      setManualScoreEdits(new Set());
       alert('저장되었습니다.');
     } catch (e) {
       alert('저장 중 오류가 발생했습니다.');
@@ -1754,20 +1809,32 @@ export function useRecordsPage() {
                               const contentKey = `${s.id}_scoring_${d.name}`;
                               const dirty = isContentFieldDirty(contentKey, c.id) || isScoringReasonDirty(contentKey, c.id);
                               const reason = (scoreData as ScoringContent).__reasons?.[c.id] || '';
+                              const editKey = `${contentKey}||${c.id}`;
+                              const history = scoreHistoriesByCell[`${s.id}||${d.name}||${c.id}`] || [];
+                              const needsManualReason = manualScoreEdits.has(editKey);
                               return (
                                 <td key={`${d.name}_${c.id}`} className="group relative border-r align-top p-1"
                                   style={{ width: w, minWidth: w }}>
                                   {renderLlmErrorTooltip(domainLlmError)}
-                                  <ScoringReasonTooltip reason={reason} disabled={locked}>
+                                  <ScoringReasonPopover
+                                    reason={reason}
+                                    history={history}
+                                    needsManualReason={needsManualReason && !locked}
+                                    isOpen={activeScoreReason === editKey}
+                                    onShow={() => setActiveScoreReason(editKey)}
+                                    onHide={() => setActiveScoreReason(current => current === editKey ? null : current)}
+                                    onManualReasonChange={value => updateManualScoreReason(contentKey, c.id, value)}
+                                  >
                                     <input type="text" className={`input w-full text-sm text-center disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`}
                                       value={scoreData[c.id] ?? ''}
-                                      onChange={ev => updateContent(s.id, 'scoring', c.id, ev.target.value, d.name)}
+                                      onChange={ev => updateScoringScore(s.id, d.name, c.id, ev.target.value)}
                                       disabled={locked}
+                                      aria-keyshortcuts="F2 Shift+F2"
                                       data-row={rowIdx} data-col={c.fi}
                                       onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}
                                       title={locked ? 'AI 채점 진행 중이라 수정할 수 없습니다.' : undefined}
                                     />
-                                  </ScoringReasonTooltip>
+                                  </ScoringReasonPopover>
                                   {renderCellResizeHandles(s.id, wk, defW)}
                                 </td>
                               );

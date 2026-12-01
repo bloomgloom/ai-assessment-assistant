@@ -8,6 +8,7 @@ import { UPLOADS_DIR, ensureDir, resolveStoredPath } from '../services/storage';
 import { fitWorksheetColumns, parseScoringExcel, parseStudentExcel, exportToExcel, writeScoringToExcel, writeCommentsToExcel } from '../services/excel';
 import { decodeUploadFilename } from '../services/filename';
 import { roomNumber, treeBackupFilename } from '../services/backupFilename';
+import { randomUUID } from 'crypto';
 
 const UPLOAD_DIR = path.join(UPLOADS_DIR, 'records');
 ensureDir(UPLOAD_DIR);
@@ -36,11 +37,106 @@ function parseGeneratedContentValue(contentType: string, content: string): Array
   try {
     const parsed = JSON.parse(content || '{}');
     return Object.entries(parsed)
-      .filter(([item]) => !item.startsWith('__'))
-      .map(([item, value]) => ({ item, value: String(value ?? '') }));
+      .map(([item, value]) => ({
+        item,
+        value: value && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''),
+      }));
   } catch {
     return [{ item: contentType === 'comments' ? 'text' : 'raw', value: content || '' }];
   }
+}
+
+type ScoreChangeMeta = { source?: 'llm' | 'manual' | 'restore' | 'system'; reason?: string };
+
+function parseContentObject(content: string | undefined): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(content || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function scoringFields(content: Record<string, unknown>): string[] {
+  return Object.keys(content).filter(item => item !== 'total' && !item.startsWith('__'));
+}
+
+async function insertScoreChanges(params: {
+  studentId: number;
+  domain: string;
+  previousContent?: string;
+  nextContent: string;
+  changes?: Record<string, ScoreChangeMeta>;
+  defaultSource?: ScoreChangeMeta['source'];
+  createdAt?: string;
+}) {
+  const previous = parseContentObject(params.previousContent);
+  const next = parseContentObject(params.nextContent);
+  const previousReasons = previous.__reasons && typeof previous.__reasons === 'object'
+    ? previous.__reasons as Record<string, unknown>
+    : {};
+  const nextReasons = next.__reasons && typeof next.__reasons === 'object'
+    ? next.__reasons as Record<string, unknown>
+    : {};
+  const fields = new Set([...scoringFields(previous), ...scoringFields(next), ...Object.keys(params.changes || {})]);
+  let inserted = 0;
+  for (const itemName of fields) {
+    const previousScore = String(previous[itemName] ?? '');
+    const newScore = String(next[itemName] ?? '');
+    const previousReason = String(previousReasons[itemName] ?? '').trim();
+    const nextReason = String(nextReasons[itemName] ?? '').trim();
+    const meta = params.changes?.[itemName];
+    if (previousScore === newScore && previousReason === nextReason && !meta) continue;
+    const source = meta?.source || params.defaultSource || (nextReason ? 'llm' : 'manual');
+    const reason = String(meta?.reason ?? nextReason).trim();
+    await execute(
+      `INSERT INTO score_history(
+         event_id, student_id, domain, item_name, previous_score, new_score, source, reason, created_at
+       ) VALUES(?,?,?,?,?,?,?,?,COALESCE(?,datetime('now')))`,
+      [randomUUID(), params.studentId, params.domain, itemName, previousScore, newScore, source, reason, params.createdAt || null]
+    );
+    inserted++;
+  }
+  return inserted;
+}
+
+async function restoreScoreHistorySheet(
+  wb: ExcelJS.Workbook,
+  studentMap: Map<string, number>
+): Promise<number> {
+  const sheet = wb.getWorksheet('점수이력');
+  if (!sheet) return 0;
+  const h = headerMap(sheet.getRow(1));
+  let restored = 0;
+  for (let rowNum = 2; rowNum <= sheet.rowCount; rowNum++) {
+    const row = sheet.getRow(rowNum);
+    const studentId = studentMap.get(cellText(row.getCell(h.student_num).value));
+    const domain = cellText(row.getCell(h.domain).value);
+    const itemName = cellText(row.getCell(h.item_name).value);
+    if (!studentId || !domain || !itemName) continue;
+    const eventId = cellText(row.getCell(h.event_id).value) || randomUUID();
+    const sourceRaw = cellText(row.getCell(h.source).value);
+    const source = ['llm', 'manual', 'restore', 'system'].includes(sourceRaw) ? sourceRaw : 'restore';
+    const result = await execute(
+      `INSERT INTO score_history(
+         event_id, student_id, domain, item_name, previous_score, new_score, source, reason, created_at
+       ) VALUES(?,?,?,?,?,?,?,?,COALESCE(?,datetime('now')))
+       ON CONFLICT(event_id) DO NOTHING`,
+      [
+        eventId,
+        studentId,
+        domain,
+        itemName,
+        cellText(row.getCell(h.previous_score).value),
+        cellText(row.getCell(h.new_score).value),
+        source,
+        cellText(row.getCell(h.reason).value),
+        cellText(row.getCell(h.created_at).value) || null,
+      ]
+    );
+    restored += result.rowsAffected;
+  }
+  return restored;
 }
 
 router.get('/students/:studentId/content', async (req: Request, res: Response) => {
@@ -66,6 +162,18 @@ router.get('/classes/:classId/content', async (req: Request, res: Response) => {
   }
   const content = await queryAll(sql, args);
   res.json(content);
+});
+
+router.get('/classes/:classId/score-history', async (req: Request, res: Response) => {
+  const rows = await queryAll(
+    `SELECT sh.*
+     FROM score_history sh
+     JOIN class_students cs ON cs.id=sh.student_id
+     WHERE cs.class_id=?
+     ORDER BY sh.created_at DESC, sh.id DESC`,
+    [req.params.classId]
+  );
+  res.json(rows);
 });
 
 router.get('/classes/:classId/written-exams', async (req: Request, res: Response) => {
@@ -105,13 +213,35 @@ router.get('/classes/:classId/written-exams', async (req: Request, res: Response
 });
 
 router.put('/students/:studentId/content', async (req: Request, res: Response) => {
-  const { content_type, domain, content } = req.body as { content_type: string; domain: string; content: string };
-  await execute(`
-    INSERT INTO generated_content(student_id, content_type, domain, content, updated_at)
-    VALUES(?,?,?,?,datetime('now'))
-    ON CONFLICT(student_id, content_type, domain)
-    DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at
-  `, [req.params.studentId, content_type, domain, content]);
+  const { content_type, domain, content, score_changes } = req.body as {
+    content_type: string;
+    domain: string;
+    content: string;
+    score_changes?: Record<string, ScoreChangeMeta>;
+  };
+  const studentId = Number(req.params.studentId);
+  await transaction(async () => {
+    const previous = await queryOne<{ content: string }>(
+      `SELECT content FROM generated_content
+       WHERE student_id=? AND content_type=? AND domain=?`,
+      [studentId, content_type, domain]
+    );
+    if (content_type === 'scoring') {
+      await insertScoreChanges({
+        studentId,
+        domain,
+        previousContent: previous?.content,
+        nextContent: content,
+        changes: score_changes,
+      });
+    }
+    await execute(`
+      INSERT INTO generated_content(student_id, content_type, domain, content, updated_at)
+      VALUES(?,?,?,?,datetime('now'))
+      ON CONFLICT(student_id, content_type, domain)
+      DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at
+    `, [studentId, content_type, domain, content]);
+  });
   res.json({ ok: true });
 });
 
@@ -258,6 +388,18 @@ router.get('/export-full/:classId', async (req: Request, res: Response) => {
      ORDER BY cs.student_num, gc.content_type, gc.domain`,
     [classId]
   );
+  const historyRows = await queryAll<{
+    event_id: string; student_num: number; name: string; domain: string; item_name: string;
+    previous_score: string; new_score: string; source: string; reason: string; created_at: string;
+  }>(
+    `SELECT sh.event_id, cs.student_num, cs.name, sh.domain, sh.item_name,
+            sh.previous_score, sh.new_score, sh.source, sh.reason, sh.created_at
+     FROM score_history sh
+     JOIN class_students cs ON cs.id=sh.student_id
+     WHERE cs.class_id=?
+     ORDER BY sh.created_at, sh.id`,
+    [classId]
+  );
 
   const wb = new ExcelJS.Workbook();
   const meta = wb.addWorksheet('기본정보');
@@ -281,6 +423,13 @@ router.get('/export-full/:classId', async (req: Request, res: Response) => {
       contentSheet.addRow([row.student_num, row.name, row.content_type, row.domain, parsed.item, parsed.value, row.updated_at]);
     }
   }
+
+  const historySheet = wb.addWorksheet('점수이력');
+  historySheet.addRow(['event_id', 'student_num', 'name', 'domain', 'item_name', 'previous_score', 'new_score', 'source', 'reason', 'created_at']);
+  historyRows.forEach(row => historySheet.addRow([
+    row.event_id, row.student_num, row.name, row.domain, row.item_name,
+    row.previous_score, row.new_score, row.source, row.reason, row.created_at,
+  ]));
 
   for (const sheet of wb.worksheets) {
     sheet.getRow(1).font = { bold: true };
@@ -372,7 +521,7 @@ router.post('/import-full', upload.single('file'), async (req: Request, res: Res
     const sheet = wb.getWorksheet('내용');
     if (!sheet) return res.status(400).json({ error: '"내용" 시트를 찾을 수 없습니다.' });
     const h = headerMap(sheet.getRow(1));
-    const grouped = new Map<string, { studentId: number; contentType: string; domain: string; items: Record<string, string> }>();
+    const grouped = new Map<string, { studentId: number; contentType: string; domain: string; items: Record<string, unknown> }>();
 
     sheet.eachRow((row, rowNum) => {
       if (rowNum === 1) return;
@@ -385,7 +534,11 @@ router.post('/import-full', upload.single('file'), async (req: Request, res: Res
       if (!studentId || !contentType || !domain || !item) return;
       const key = `${studentId}||${contentType}||${domain}`;
       const entry = grouped.get(key) || { studentId, contentType, domain, items: {} };
-      entry.items[item] = value;
+      if (item.startsWith('__')) {
+        try { entry.items[item] = JSON.parse(value); } catch { entry.items[item] = value; }
+      } else {
+        entry.items[item] = value;
+      }
       grouped.set(key, entry);
     });
 
@@ -401,6 +554,7 @@ router.post('/import-full', upload.single('file'), async (req: Request, res: Res
         `, [entry.studentId, entry.contentType, entry.domain, content]);
         saved++;
       }
+      await restoreScoreHistorySheet(wb, studentMap);
     });
 
     res.json({ ok: true, classId: cls.id, saved });
@@ -425,7 +579,7 @@ router.post('/import-full/:classId', upload.single('file'), async (req: Request,
     const sheet = wb.getWorksheet('내용');
     if (!sheet) return res.status(400).json({ error: '"내용" 시트를 찾을 수 없습니다.' });
     const h = headerMap(sheet.getRow(1));
-    const grouped = new Map<string, { studentId: number; contentType: string; domain: string; items: Record<string, string> }>();
+    const grouped = new Map<string, { studentId: number; contentType: string; domain: string; items: Record<string, unknown> }>();
 
     sheet.eachRow((row, rowNum) => {
       if (rowNum === 1) return;
@@ -438,7 +592,11 @@ router.post('/import-full/:classId', upload.single('file'), async (req: Request,
       if (!studentId || !contentType || !domain || !item) return;
       const key = `${studentId}||${contentType}||${domain}`;
       const entry = grouped.get(key) || { studentId, contentType, domain, items: {} };
-      entry.items[item] = value;
+      if (item.startsWith('__')) {
+        try { entry.items[item] = JSON.parse(value); } catch { entry.items[item] = value; }
+      } else {
+        entry.items[item] = value;
+      }
       grouped.set(key, entry);
     });
 
@@ -454,6 +612,7 @@ router.post('/import-full/:classId', upload.single('file'), async (req: Request,
         `, [entry.studentId, entry.contentType, entry.domain, content]);
         saved++;
       }
+      await restoreScoreHistorySheet(wb, studentMap);
     });
 
     res.json({ ok: true, saved });

@@ -118,7 +118,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
     handleColumnResizeStart,
     renderCellResizeHandles,
     handleKeyNavigation,
-  } = useResizableTable<string>({ defaultRowHeight: 72, minRowHeight: 40 });
+  } = useResizableTable<string>({ storageKey: 'lesson-plans', defaultRowHeight: 72, minRowHeight: 40 });
 
   const tree = useMemo(() => buildAcademicTree(subjects, {
     keyPrefixes: treePrefixes,

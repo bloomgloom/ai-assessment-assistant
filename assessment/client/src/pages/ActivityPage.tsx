@@ -64,7 +64,7 @@ export default function ActivityPage() {
   const [saving, setSaving] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const appliedUpdateCountRef = useRef(0);
-  const { tableRef, columnWidths, rowHeights, handleColumnResizeStart, handleRowResizeStart, renderCellResizeHandles } = useResizableTable<number>({ defaultRowHeight: 80 });
+  const { tableRef, columnWidths, rowHeights, handleColumnResizeStart, handleRowResizeStart, renderCellResizeHandles } = useResizableTable<number>({ storageKey: 'activity', defaultRowHeight: 80 });
   const frozenLayout = recordsFrozenLayout(columnWidths);
   const selectedClass = classes.find(item => item.id === classId);
   const selectedDateRow = dates.find(item => item.activity_date === selectedDate);

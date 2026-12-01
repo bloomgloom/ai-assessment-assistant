@@ -1,55 +1,94 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 interface ResizableTableOptions {
+  storageKey: string;
   defaultRowHeight: number;
   minRowHeight?: number;
   getMinColumnWidth?: (key: string) => number;
 }
 
+type TableSizes = Record<string, number>;
+
+function readSizes(key: string): TableSizes {
+  try {
+    const sizes: unknown = JSON.parse(localStorage.getItem(key) ?? '{}');
+    if (!sizes || typeof sizes !== 'object' || Array.isArray(sizes)) return {};
+    return Object.fromEntries(Object.entries(sizes).filter(([, size]) => (
+      typeof size === 'number' && Number.isFinite(size) && size > 0
+    )));
+  } catch {
+    return {};
+  }
+}
+
+function useStoredSizes(key: string) {
+  const [sizes, setSizes] = useState(() => readSizes(key));
+  const update = (item: string, size: number) => setSizes(current => ({ ...current, [item]: size }));
+  const save = (item: string, size: number) => {
+    try {
+      localStorage.setItem(key, JSON.stringify({ ...readSizes(key), [item]: size }));
+    } catch {
+      // Sizing still works for the current session when storage is unavailable.
+    }
+  };
+  return { sizes, update, save };
+}
+
 export function useResizableTable<RowKey extends string | number>({
+  storageKey,
   defaultRowHeight,
   minRowHeight = defaultRowHeight,
   getMinColumnWidth = key => key.startsWith('_') ? 24 : 30,
 }: ResizableTableOptions) {
   const tableRef = useRef<HTMLTableElement>(null);
-  const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
-  const [rowHeights, setRowHeights] = useState<Record<string, number>>({});
+  const columns = useStoredSizes(`table-sizes:${storageKey}:columns`);
+  const rows = useStoredSizes(`table-sizes:${storageKey}:rows`);
+  const { sizes: columnWidths } = columns;
+  const { sizes: rowHeights } = rows;
+  const finishResize = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => finishResize.current?.(), []);
 
   const columnWidth = (key: string, defaultWidth: number) => columnWidths[key] ?? defaultWidth;
   const rowHeight = (key: RowKey) => rowHeights[String(key)] ?? defaultRowHeight;
 
-  const handleColumnResizeStart = (event: React.MouseEvent, key: string, defaultWidth: number) => {
+  const startResize = (
+    event: React.MouseEvent,
+    axis: 'clientX' | 'clientY',
+    key: string,
+    initialSize: number,
+    minimumSize: number,
+    target: ReturnType<typeof useStoredSizes>,
+  ) => {
     event.preventDefault();
     event.stopPropagation();
-    const startX = event.clientX;
-    const startWidth = columnWidth(key, defaultWidth);
-    const onMove = (moveEvent: MouseEvent) => setColumnWidths(current => ({
-      ...current,
-      [key]: Math.max(getMinColumnWidth(key), startWidth + moveEvent.clientX - startX),
-    }));
-    const onUp = () => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
+    finishResize.current?.();
+    const start = event[axis];
+    let size = initialSize;
+    const onMove = (moveEvent: MouseEvent) => {
+      size = Math.max(minimumSize, initialSize + moveEvent[axis] - start);
+      target.update(key, size);
     };
+    const finish = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', finish);
+      window.removeEventListener('blur', finish);
+      finishResize.current = null;
+      if (size !== initialSize) target.save(key, size);
+    };
+    finishResize.current = finish;
     document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    document.addEventListener('mouseup', finish);
+    window.addEventListener('blur', finish);
+  };
+
+  const handleColumnResizeStart = (event: React.MouseEvent, key: string, defaultWidth: number) => {
+    startResize(event, 'clientX', key, columnWidth(key, defaultWidth), getMinColumnWidth(key), columns);
   };
 
   const handleRowResizeStart = (event: React.MouseEvent, key: RowKey, initialHeight = defaultRowHeight, minimumHeight = minRowHeight) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const startY = event.clientY;
-    const startHeight = rowHeights[String(key)] ?? initialHeight;
-    const onMove = (moveEvent: MouseEvent) => setRowHeights(current => ({
-      ...current,
-      [String(key)]: Math.max(minimumHeight, startHeight + moveEvent.clientY - startY),
-    }));
-    const onUp = () => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
-    };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    const rowKey = String(key);
+    startResize(event, 'clientY', rowKey, rowHeights[rowKey] ?? initialHeight, minimumHeight, rows);
   };
 
   const handleRowAutoFit = (event: React.MouseEvent, key: RowKey) => {
@@ -63,7 +102,8 @@ export function useResizableTable<RowKey extends string | number>({
     const borderHeight = field.offsetHeight - field.clientHeight;
     const fittedHeight = Math.max(minRowHeight, field.scrollHeight + borderHeight);
     field.style.height = previousHeight;
-    setRowHeights(current => ({ ...current, [String(key)]: fittedHeight }));
+    rows.update(String(key), fittedHeight);
+    rows.save(String(key), fittedHeight);
   };
 
   const renderColumnResizeHandle = (key: string, defaultWidth: number) => (
@@ -79,7 +119,6 @@ export function useResizableTable<RowKey extends string | number>({
       className="records-table-row-resize-handle absolute inset-x-0 bottom-0 z-10 cursor-row-resize bg-transparent"
       onMouseDown={event => handleRowResizeStart(event, key)}
       onDoubleClick={event => handleRowAutoFit(event, key)}
-      title="드래그하여 행 높이 조절 · 더블클릭하여 이 셀 내용에 맞춤"
     />
   );
 

@@ -50,6 +50,19 @@ export interface ScoringContent {
   __llmErrorResult?: string;
 }
 
+export interface ScoreHistoryItem {
+  id: number;
+  event_id: string;
+  student_id: number;
+  domain: string;
+  item_name: string;
+  previous_score: string;
+  new_score: string;
+  source: 'llm' | 'manual' | 'restore' | 'system';
+  reason: string;
+  created_at: string;
+}
+
 export interface ContentItem {
   student_id: number;
   content_type: string;

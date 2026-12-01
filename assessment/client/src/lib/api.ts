@@ -182,8 +182,15 @@ export const recordsApi = {
   getStudentContent: (studentId: number) => api.get(`/records/students/${studentId}/content`),
   saveStudentContent: (
     studentId: number,
-    data: { content_type: string; domain: string; content: string }
+    data: {
+      content_type: string;
+      domain: string;
+      content: string;
+      score_changes?: Record<string, { source: 'llm' | 'manual' | 'restore' | 'system'; reason: string }>;
+    }
   ) => api.put(`/records/students/${studentId}/content`, data),
+  getScoreHistory: (classId: number) =>
+    api.get(`/records/classes/${classId}/score-history`, { params: { t: Date.now() } }),
   exportExcel: (sessionId: number, type: 'comments' | 'scoring') =>
     api.get(`/records/sessions/${sessionId}/export?type=${type}`, { responseType: 'blob' }),
   exportFull: (classId: number) =>
