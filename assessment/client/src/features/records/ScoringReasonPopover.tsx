@@ -1,9 +1,13 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { ScoreHistoryItem } from './types';
 
 const OPEN_DELAY = 400;
 const CLOSE_DELAY = 150;
+const VIEWPORT_MARGIN = 8;
+const POINTER_OFFSET = 16;
+
+type PointerPosition = { x: number; y: number };
 
 function formatHistoryTime(value: string) {
   if (!value) return '—';
@@ -80,7 +84,7 @@ function ScoreHistoryDialog({ history, onClose }: { history: ScoreHistoryItem[];
 export function ScoringReasonPopover({
   reason,
   history,
-  needsManualReason,
+  canEditReason,
   isOpen,
   onShow,
   onHide,
@@ -89,20 +93,21 @@ export function ScoringReasonPopover({
 }: {
   reason: string;
   history: ScoreHistoryItem[];
-  needsManualReason: boolean;
+  canEditReason: boolean;
   isOpen: boolean;
   onShow: () => void;
   onHide: () => void;
   onManualReasonChange: (value: string) => void;
-  children: ReactNode;
+  children: (showReasonEditor: () => void) => ReactNode;
 }) {
   const anchorRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const timer = useRef<number>();
+  const pointerPosition = useRef<PointerPosition>();
   const focusEditor = useRef(false);
   const [placement, setPlacement] = useState<CSSProperties>();
   const [showHistory, setShowHistory] = useState(false);
-  const hasPopoverContent = !!reason || history.length > 0 || needsManualReason;
+  const hasPopoverContent = !!reason || history.length > 0 || canEditReason;
   const visible = isOpen && hasPopoverContent && !!placement && !showHistory;
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -141,29 +146,44 @@ export function ScoringReasonPopover({
     };
   }, [onHide, visible]);
 
-  const openPopover = () => {
+  const openPopover = (pointer?: PointerPosition) => {
     const rect = anchorRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const width = Math.min(360, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(rect.left + (rect.width - width) / 2, window.innerWidth - width - 8));
-    const below = window.innerHeight - rect.bottom - 8;
-    const above = rect.top - 8;
-    const preferAbove = below < 220 && above > below;
+    const width = Math.min(360, window.innerWidth - 2 * VIEWPORT_MARGIN);
+    const preferredLeft = pointer ? pointer.x + POINTER_OFFSET : rect.left + (rect.width - width) / 2;
+    const preferredTop = pointer ? pointer.y + POINTER_OFFSET : rect.bottom;
+    const aboveAnchor = pointer ? pointer.y - POINTER_OFFSET : rect.top;
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(preferredLeft, window.innerWidth - width - VIEWPORT_MARGIN));
+    const below = window.innerHeight - preferredTop - VIEWPORT_MARGIN;
+    const above = aboveAnchor - VIEWPORT_MARGIN;
+    const preferAbove = below < (pointer ? 96 : 220) && above > below;
     setPlacement({
       left,
       width,
-      maxWidth: window.innerWidth - left - 8,
+      maxWidth: window.innerWidth - left - VIEWPORT_MARGIN,
       maxHeight: preferAbove ? above : below,
-      ...(preferAbove ? { bottom: window.innerHeight - rect.top } : { top: rect.bottom }),
+      ...(preferAbove ? { bottom: window.innerHeight - aboveAnchor } : { top: preferredTop }),
     });
     onShow();
   };
 
-  const hoverAnchor = () => {
+  const trackPointer = (event: MouseEvent<HTMLDivElement>) => {
+    if (!isOpen) pointerPosition.current = { x: event.clientX, y: event.clientY };
+  };
+
+  const showReasonEditor = () => {
+    window.clearTimeout(timer.current);
+    if (!isOpen) {
+      openPopover(anchorRef.current?.matches(':hover') ? pointerPosition.current : undefined);
+    }
+  };
+
+  const hoverAnchor = (event: MouseEvent<HTMLDivElement>) => {
     window.clearTimeout(timer.current);
     if (!isOpen && !showHistory) {
+      trackPointer(event);
       timer.current = window.setTimeout(() => {
-        if (anchorRef.current?.matches(':hover')) openPopover();
+        if (anchorRef.current?.matches(':hover')) openPopover(pointerPosition.current);
       }, OPEN_DELAY);
     }
   };
@@ -186,6 +206,7 @@ export function ScoringReasonPopover({
     <div
       ref={anchorRef}
       onMouseEnter={hoverAnchor}
+      onMouseMove={trackPointer}
       onMouseLeave={event => scheduleClose(event.relatedTarget)}
       onKeyDownCapture={event => {
         if (!hasPopoverContent || showHistory || event.key !== 'F2') return;
@@ -201,7 +222,7 @@ export function ScoringReasonPopover({
         }
       }}
     >
-      {children}
+      {children(showReasonEditor)}
       {visible && createPortal(
         <div
           ref={popoverRef}
@@ -219,14 +240,13 @@ export function ScoringReasonPopover({
           className="fixed z-[100] flex min-h-20 min-w-32 resize flex-col overflow-hidden rounded-md border border-amber-200 bg-amber-50 text-left text-xs text-amber-950 shadow-lg"
           style={placement}
         >
-          {needsManualReason ? (
+          {canEditReason ? (
             <textarea
-              aria-label="점수 수정 사유 (필수)"
-              required
+              aria-label="점수 수정 사유 (선택)"
               className="min-h-16 flex-1 resize-none overscroll-contain bg-white p-3 leading-relaxed text-gray-900 outline-blue-500"
               value={reason}
               onChange={event => onManualReasonChange(event.target.value)}
-              placeholder="점수 수정 사유를 입력하세요."
+              placeholder="점수 수정 사유 (선택)"
             />
           ) : (
             <p className="min-h-0 flex-1 overflow-auto overscroll-contain whitespace-pre-wrap break-words p-3 leading-relaxed">

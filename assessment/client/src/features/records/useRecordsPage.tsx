@@ -214,9 +214,10 @@ export function useRecordsPage() {
   const restoringViewPrefsRef = useRef(false);
   const batchGenerating = aiBatchJob?.status === 'running' || aiBatchJob?.status === 'stopping';
   const isDirty = useMemo(
-    () => stableContentStringify(contents) !== stableContentStringify(savedContents)
+    () => manualScoreEdits.size > 0
+      || stableContentStringify(contents) !== stableContentStringify(savedContents)
       || stableContentStringify(writtenScores) !== stableContentStringify(savedWrittenScores),
-    [contents, savedContents, writtenScores, savedWrittenScores]
+    [manualScoreEdits, contents, savedContents, writtenScores, savedWrittenScores]
   );
   const scoreHistoriesByCell = useMemo(() => {
     const grouped: Record<string, ScoreHistoryItem[]> = {};
@@ -540,29 +541,11 @@ export function useRecordsPage() {
   const updateScoringScore = (studentId: number, domain: string, field: string, value: string) => {
     const contentKey = `${studentId}_scoring_${domain}`;
     const editKey = `${contentKey}||${field}`;
-    const isChanged = normalizeStoredValue(savedContents[contentKey]?.[field]) !== normalizeStoredValue(value);
-    setManualScoreEdits(prev => {
-      const next = new Set(prev);
-      if (isChanged) next.add(editKey);
-      else next.delete(editKey);
-      return next;
-    });
-    setManualScoreReasons(prev => {
-      if (isChanged || !(editKey in prev)) return prev;
-      const next = { ...prev };
-      delete next[editKey];
-      return next;
-    });
+    setManualScoreEdits(prev => prev.has(editKey) ? prev : new Set(prev).add(editKey));
     setContents(prev => {
       const current = prev[contentKey] || {};
       const nextReasons = { ...(current.__reasons || {}) };
-      if (isChanged) {
-        delete nextReasons[field];
-      } else {
-        const savedReason = savedContents[contentKey]?.__reasons?.[field];
-        if (savedReason) nextReasons[field] = savedReason;
-        else delete nextReasons[field];
-      }
+      if (!manualScoreEdits.has(editKey)) delete nextReasons[field];
       const newObj = { ...current, [field]: value, __reasons: nextReasons };
       let total = 0;
       let base = 0;
@@ -832,11 +815,6 @@ export function useRecordsPage() {
   const handleSaveAll = async () => {
     if (!selectedClass) return;
     if (!hasSaveChanges(isDirty)) return;
-    const missingReason = [...manualScoreEdits].find(key => !String(manualScoreReasons[key] || '').trim());
-    if (missingReason) {
-      alert('수정한 점수 칸에 마우스를 잠시 올리거나 F2를 눌러 사유를 입력해주세요.');
-      return;
-    }
     setSaving(true);
     try {
       const promises = [];
@@ -893,7 +871,8 @@ export function useRecordsPage() {
               const scoreChanges = type === 'scoring'
                 ? Object.fromEntries((evalItemsMap[d.name] || [])
                   .filter(item => item.item_type === 'llm')
-                  .filter(item => isContentFieldDirty(key, item.name) || isScoringReasonDirty(key, item.name))
+                  .filter(item => manualScoreEdits.has(`${key}||${item.name}`)
+                    || isContentFieldDirty(key, item.name) || isScoringReasonDirty(key, item.name))
                   .map(item => {
                     const editKey = `${key}||${item.name}`;
                     const source = manualScoreEdits.has(editKey) ? 'manual' as const : 'llm' as const;
@@ -1807,11 +1786,12 @@ export function useRecordsPage() {
                                 ? isAiCellLocked(selectedClass.id, s.id, 'scoring', d.name)
                                 : false;
                               const contentKey = `${s.id}_scoring_${d.name}`;
-                              const dirty = isContentFieldDirty(contentKey, c.id) || isScoringReasonDirty(contentKey, c.id);
                               const reason = (scoreData as ScoringContent).__reasons?.[c.id] || '';
                               const editKey = `${contentKey}||${c.id}`;
                               const history = scoreHistoriesByCell[`${s.id}||${d.name}||${c.id}`] || [];
-                              const needsManualReason = manualScoreEdits.has(editKey);
+                              const isManualEdit = manualScoreEdits.has(editKey);
+                              const dirty = isManualEdit || isContentFieldDirty(contentKey, c.id) || isScoringReasonDirty(contentKey, c.id);
+                              const score = normalizeStoredValue(scoreData[c.id]);
                               return (
                                 <td key={`${d.name}_${c.id}`} className="group relative border-r align-top p-1"
                                   style={{ width: w, minWidth: w }}>
@@ -1819,21 +1799,40 @@ export function useRecordsPage() {
                                   <ScoringReasonPopover
                                     reason={reason}
                                     history={history}
-                                    needsManualReason={needsManualReason && !locked}
+                                    canEditReason={isManualEdit && !locked}
                                     isOpen={activeScoreReason === editKey}
                                     onShow={() => setActiveScoreReason(editKey)}
                                     onHide={() => setActiveScoreReason(current => current === editKey ? null : current)}
                                     onManualReasonChange={value => updateManualScoreReason(contentKey, c.id, value)}
                                   >
-                                    <input type="text" className={`input w-full text-sm text-center disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`}
-                                      value={scoreData[c.id] ?? ''}
-                                      onChange={ev => updateScoringScore(s.id, d.name, c.id, ev.target.value)}
-                                      disabled={locked}
-                                      aria-keyshortcuts="F2 Shift+F2"
-                                      data-row={rowIdx} data-col={c.fi}
-                                      onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}
-                                      title={locked ? 'AI 채점 진행 중이라 수정할 수 없습니다.' : undefined}
-                                    />
+                                    {showReasonEditor => {
+                                      const enterScore = (value: string) => {
+                                        updateScoringScore(s.id, d.name, c.id, value);
+                                        showReasonEditor();
+                                      };
+                                      return (
+                                        <input type="text" className={`input w-full text-sm text-center disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`}
+                                          value={score}
+                                          onChange={event => enterScore(event.currentTarget.value)}
+                                          onInput={event => {
+                                            // React's onChange skips input events that leave the value unchanged.
+                                            if (event.currentTarget.value === score) enterScore(score);
+                                          }}
+                                          onBeforeInput={event => {
+                                            const { value, selectionStart, selectionEnd } = event.currentTarget;
+                                            if (event.data && selectionStart !== null && selectionEnd !== null
+                                              && value.slice(selectionStart, selectionEnd) === event.data) {
+                                              enterScore(value);
+                                            }
+                                          }}
+                                          disabled={locked}
+                                          aria-keyshortcuts="F2 Shift+F2"
+                                          data-row={rowIdx} data-col={c.fi}
+                                          onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}
+                                          title={locked ? 'AI 채점 진행 중이라 수정할 수 없습니다.' : undefined}
+                                        />
+                                      );
+                                    }}
                                   </ScoringReasonPopover>
                                   {renderCellResizeHandles(s.id, wk, defW)}
                                 </td>
