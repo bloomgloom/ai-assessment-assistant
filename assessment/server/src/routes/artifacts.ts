@@ -7,7 +7,7 @@ import * as cheerio from 'cheerio';
 import { queryOne, queryAll } from '../services/db';
 import { assignmentExecute, assignmentQueryAll, assignmentQueryOne, assignmentTransaction } from '../services/assignmentDb';
 import { assignmentArtifactSummaryForStudent } from '../services/assignmentArtifacts';
-import { UPLOADS_DIR, ensureDir, moveFileToTrash, restoreTrashedFile, toStoredPath } from '../services/storage';
+import { ARTIFACTS_DIR, TEMP_DIR, ensureDir, moveFileToTrash, restoreTrashedFile, toStoredPath } from '../services/storage';
 import { decodeUploadFilename } from '../services/filename';
 import { entriesFromImportSource, entryFilename } from '../services/importEntries';
 import { ArtifactImportService, parseBulkExistingPolicy, preflightArtifactImports } from '../services/artifactImportService';
@@ -16,9 +16,7 @@ import { artifactContentType, sendArtifactFile } from '../services/artifactFileR
 
 const router = Router();
 
-const UPLOAD_DIR = path.join(UPLOADS_DIR, 'artifacts');
-const TEMP_DIR = path.join(UPLOADS_DIR, 'temp');
-[UPLOAD_DIR, TEMP_DIR].forEach(ensureDir);
+ensureDir(TEMP_DIR);
 
 const upload = multer({ dest: TEMP_DIR, limits: { fileSize: 200 * 1024 * 1024 } });
 
@@ -27,11 +25,12 @@ function escHtml(s: string): string {
 }
 
 function safePathSegment(value: string): string {
-  return value
+  const segment = value
     .normalize('NFC')
     .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
     .replace(/\s+/g, ' ')
-    .trim() || '_';
+    .trim();
+  return !segment || segment === '.' || segment === '..' ? '_' : segment;
 }
 
 function uniqueArtifactPath(
@@ -302,7 +301,7 @@ router.post('/student/:studentId', upload.array('files', 20), async (req: Reques
   const uploadNames = files.map(file => decodeUploadFilename(file.originalname).normalize('NFC'));
 
   const baseUploadDir = path.join(
-    UPLOAD_DIR,
+    ARTIFACTS_DIR,
     String(student.year),
     String(student.semester),
     String(student.grade),
@@ -376,7 +375,8 @@ router.post('/bulk-upload/:classId', upload.single('file'), async (req: Request,
 
     const importEntries = await entriesFromImportSource({ zipPath: req.file?.path, folderPath });
     const baseUploadDir = path.join(
-      UPLOAD_DIR, String(cls.year), String(cls.semester), String(cls.grade), cls.subject, cls.room, domain
+      ARTIFACTS_DIR, String(cls.year), String(cls.semester), String(cls.grade),
+      safePathSegment(cls.subject), safePathSegment(cls.room), safePathSegment(domain)
     );
     fs.mkdirSync(baseUploadDir, { recursive: true });
 

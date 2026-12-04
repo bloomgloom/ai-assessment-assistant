@@ -3,7 +3,7 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { queryAll, queryOne, execute, transaction } from '../services/db';
-import { UPLOADS_DIR, ensureDir, resolveStoredPath, toStoredPath } from '../services/storage';
+import { ASSESSMENT_DIR, ensureDir, resolveStoredPath, toStoredPath } from '../services/storage';
 import { parseClassFilename, parseScoringExcel, parseCommentsFilename, parseCommentsExcel, parseWrittenExamExcel } from '../services/excel';
 import { decodeUploadFilename } from '../services/filename';
 import {
@@ -12,9 +12,10 @@ import {
 } from './assignmentConfigs';
 import { assignmentExecute, assignmentQueryAll } from '../services/assignmentDb';
 
-const SCORING_UPLOAD_DIR = path.join(UPLOADS_DIR, 'scoring');
-const RECORDS_UPLOAD_DIR = path.join(UPLOADS_DIR, 'records');
-const WRITTEN_UPLOAD_DIR = path.join(UPLOADS_DIR, 'written-exams');
+const RECORDS_DIR = path.join(ASSESSMENT_DIR, 'records');
+const SCORING_UPLOAD_DIR = path.join(RECORDS_DIR, 'performance');
+const RECORDS_UPLOAD_DIR = path.join(RECORDS_DIR, 'comments');
+const WRITTEN_UPLOAD_DIR = path.join(RECORDS_DIR, 'written-exams');
 ensureDir(SCORING_UPLOAD_DIR);
 ensureDir(RECORDS_UPLOAD_DIR);
 ensureDir(WRITTEN_UPLOAD_DIR);

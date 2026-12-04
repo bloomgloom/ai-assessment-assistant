@@ -310,8 +310,8 @@ try:
         "dtypes": {str(col): str(dtype) for col, dtype in df.dtypes.items()},
         "missing_values": {str(col): int(value) for col, value in df.isna().sum().items()},
         "duplicate_rows": int(df.duplicated().sum()),
-        "head": df.head(5).applymap(as_jsonable).to_dict(orient="records"),
-        "tail": df.tail(3).applymap(as_jsonable).to_dict(orient="records"),
+        "head": df.head(5).map(as_jsonable).to_dict(orient="records"),
+        "tail": df.tail(3).map(as_jsonable).to_dict(orient="records"),
         "numeric_summary": {},
         "categorical_summary": {},
     }

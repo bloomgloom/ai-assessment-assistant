@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
 import { execute, queryAll, queryOne, transaction } from '../services/db';
-import { UPLOADS_DIR, ensureDir, moveFileToTrash, resolveStoredPath, restoreTrashedFile, toStoredPath } from '../services/storage';
+import { ACTIVITY_RECORDS_DIR, TEMP_DIR, ensureDir, moveFileToTrash, resolveStoredPath, restoreTrashedFile, toStoredPath } from '../services/storage';
 import { entriesFromImportSource } from '../services/importEntries';
 import { ArtifactImportService, parseBulkExistingPolicy, preflightArtifactImports, type ArtifactImportResult } from '../services/artifactImportService';
 import { WorkbookGateway } from '../services/lessonPlanExcel';
@@ -17,8 +17,7 @@ import { parseFirstJson } from '../services/json';
 import { artifactContentType, sendArtifactFile } from '../services/artifactFileResponse';
 
 const router = Router();
-const TEMP_DIR = path.join(UPLOADS_DIR, 'temp');
-const ACTIVITY_DIR = path.join(UPLOADS_DIR, 'activity');
+const ACTIVITY_DIR = path.join(ACTIVITY_RECORDS_DIR, 'artifacts');
 [TEMP_DIR, ACTIVITY_DIR].forEach(ensureDir);
 const upload = multer({ dest: TEMP_DIR, limits: { fileSize: 500 * 1024 * 1024 } });
 

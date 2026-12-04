@@ -7,11 +7,11 @@ import ExcelJS from 'exceljs';
 import { execute, queryAll, queryOne, transaction } from '../services/db';
 import { WorkbookGateway, type JournalClassroom, type LessonPlanRow } from '../services/lessonPlanExcel';
 import { decodeUploadFilename } from '../services/filename';
-import { ensureDir, moveFileToTrash, resolveStoredPath, toStoredPath, UPLOADS_DIR } from '../services/storage';
+import { ensureDir, EVALUATION_DOMAINS_DIR, moveFileToTrash, resolveStoredPath, toStoredPath } from '../services/storage';
 import { treeBackupFilename } from '../services/backupFilename';
 
 const router = Router();
-const LESSON_PLAN_UPLOAD_DIR = path.join(UPLOADS_DIR, 'lesson-plans');
+const LESSON_PLAN_UPLOAD_DIR = path.join(EVALUATION_DOMAINS_DIR, 'lesson-plans');
 ensureDir(LESSON_PLAN_UPLOAD_DIR);
 const upload = multer({
   storage: multer.diskStorage({

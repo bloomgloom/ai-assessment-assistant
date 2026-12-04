@@ -2,13 +2,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
-import { UPLOADS_DIR, ensureDir } from './storage';
+import { ensureDir, storagePath } from './storage';
 import { redactPdfFirstPageTop } from './pdfRedaction';
 import { runPdftoppm } from './pdfRenderer';
 
 const PDF_RENDER_DPI = 200;
 const PDF_JPEG_QUALITY = 82;
-const CACHE_DIR = path.join(UPLOADS_DIR, 'llm-cache', 'pdf-images');
+const CACHE_DIR = storagePath('cache', 'llm', 'pdf-images');
 ensureDir(CACHE_DIR);
 
 export interface LLMImageAttachment {

@@ -47,9 +47,29 @@ storage/data/assessment.db
 주요 저장 디렉터리:
 
 ```text
-storage/uploads/
-storage/logs/
+storage/
+  data/
+  uploads/
+    achievement-standards/
+    evaluation-domains/{domain-sources,lesson-plans,assignment-resources}/
+    activity-records/artifacts/
+    assessment/records/{performance,comments,written-exams}/
+    assessment/artifacts/
+  generated/assignment-runs/resources/
+  cache/
+  temp/
+  logs/
+  trash/
 ```
+
+기존 저장소는 앱과 두 서버를 종료한 상태에서 저장소 밖에 복구용 백업을 만들어 일회성으로 이전합니다. Python 3.9 이상과 `lsof`가 필요합니다. 먼저 변경 없이 검사한 뒤 파일 수와 DB 경로 수를 확인합니다.
+
+```sh
+python3 scripts/migrate-storage-layout.py "/path/to/storage"
+python3 scripts/migrate-storage-layout.py "/path/to/storage" --apply --backup "/path/to/new-backup-directory"
+```
+
+새 앱을 사용하기 전에 이전 결과를 되돌려야 하면 같은 저장소에 `--rollback "/path/to/new-backup-directory"`를 사용합니다. 이전 레이아웃의 ZIP 백업은 별도 저장소에 풀어서 이전한 뒤 새 버전에서 사용합니다.
 
 ## 주요 라우트
 

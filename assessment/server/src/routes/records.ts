@@ -4,13 +4,13 @@ import path from 'path';
 import fs from 'fs';
 import ExcelJS from 'exceljs';
 import { queryAll, queryOne, execute, transaction } from '../services/db';
-import { UPLOADS_DIR, ensureDir, resolveStoredPath } from '../services/storage';
+import { TEMP_DIR, ensureDir, resolveStoredPath } from '../services/storage';
 import { fitWorksheetColumns, parseScoringExcel, parseStudentExcel, exportToExcel, writeScoringToExcel, writeCommentsToExcel } from '../services/excel';
 import { decodeUploadFilename } from '../services/filename';
 import { roomNumber, treeBackupFilename } from '../services/backupFilename';
 import { randomUUID } from 'crypto';
 
-const UPLOAD_DIR = path.join(UPLOADS_DIR, 'records');
+const UPLOAD_DIR = path.join(TEMP_DIR, 'records-import');
 ensureDir(UPLOAD_DIR);
 
 const storage = multer.diskStorage({

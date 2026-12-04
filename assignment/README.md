@@ -42,12 +42,13 @@ Electron 앱에서는 아래 경로를 사용합니다.
   data/assignment.db
   data/assessment.db
   templates/
-  uploads/
-    artifacts/
-    submissions/
+  uploads/assessment/artifacts/
+  uploads/evaluation-domains/assignment-resources/
+  generated/assignment-runs/resources/
+  temp/assignment/
 ```
 
-`assignment`는 `assessment` DB에 접근하지 않습니다. DB 파일은 분리하되, 제출 산출물은 `assessment`에서 바로 볼 수 있도록 같은 storage 루트의 업로드 영역을 공유합니다.
+`assignment`는 `assessment` DB에 접근하지 않습니다. 제출 서버 파일과 교사 등록 파일은 같은 평가영역의 산출물 폴더에 저장하고, 출처와 제출 상태는 `assignment.db`의 각 테이블에 기록합니다.
 
 ## 주요 라우트 개요
 

@@ -1,6 +1,6 @@
 import { createClient, type Client, type InValue } from '@libsql/client';
 import path from 'path';
-import { DATA_DIR, LEGACY_UPLOADS_DIR, STORAGE_ROOT, UPLOADS_DIR, ensureDir, toStoredPath } from './storage';
+import { DATA_DIR, ensureDir } from './storage';
 
 ensureDir(DATA_DIR);
 
@@ -429,8 +429,6 @@ export async function initDb(): Promise<void> {
          GROUP BY year, semester, grade, subject
        )`
   );
-  await migrateStoredUploadPaths();
-
   initialized = true;
 }
 
@@ -467,40 +465,6 @@ async function seedExistingScoreHistory(): Promise<void> {
          ) VALUES(lower(hex(randomblob(16))),?,?,?,?,?,'llm',?,COALESCE(?,datetime('now')))`,
         [row.student_id, row.domain, itemName, '', String(value ?? ''), reason, row.updated_at]
       );
-    }
-  }
-}
-
-async function migrateStoredUploadPaths(): Promise<void> {
-  const legacy = LEGACY_UPLOADS_DIR;
-  const db = getClient();
-  const pairs = [
-    ['classes', 'scoring_filepath'],
-    ['classes', 'comments_filepath'],
-    ['artifacts', 'filepath'],
-    ['activity_files', 'filepath'],
-    ['written_exam_files', 'filepath'],
-  ] as const;
-
-  for (const [table, column] of pairs) {
-    await db.execute({
-      sql: `UPDATE ${table}
-            SET ${column} = replace(${column}, ?, ?)
-            WHERE ${column} LIKE ?`,
-      args: [legacy, UPLOADS_DIR, `${legacy}%`],
-    });
-
-    const rows = await db.execute(`SELECT id, ${column} AS filepath FROM ${table} WHERE ${column} != ''`);
-    for (const row of rows.rows as unknown as Array<{ id: number; filepath: string }>) {
-      const current = String(row.filepath || '');
-      if (!current || (!path.isAbsolute(current) && !current.startsWith(STORAGE_ROOT))) continue;
-      const next = toStoredPath(current);
-      if (next !== current) {
-        await db.execute({
-          sql: `UPDATE ${table} SET ${column}=? WHERE id=?`,
-          args: [next, row.id],
-        });
-      }
     }
   }
 }

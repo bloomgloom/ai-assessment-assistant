@@ -10,7 +10,7 @@ import MarkdownIt from 'markdown-it';
 import { execute, initDb, queryAll, queryOne, transaction } from './db';
 import { decodeUploadFilename, studentDownloadFilename } from './filename';
 import { fetchGithub, fetchGithubText } from './githubSource';
-import { ASSIGNMENT_RESOURCES_DIR, LOGS_DIR, moveFileToTrash, resolveStoredPath, restoreTrashedFile, RUN_RESOURCES_DIR, SUBMISSIONS_DIR, TEMP_DIR, toStoredPath } from './storage';
+import { ARTIFACTS_DIR, ASSIGNMENT_RESOURCES_DIR, LOGS_DIR, moveFileToTrash, resolveStoredPath, restoreTrashedFile, RUN_RESOURCES_DIR, TEMP_DIR, toStoredPath } from './storage';
 import { storedArtifactFilename } from './artifactStorageFilename';
 
 const app = express();
@@ -153,7 +153,8 @@ function requireLocal(req: any, res: any, next: any) {
 }
 
 function safeSegment(value: string) {
-  return value.normalize('NFC').replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').replace(/\s+/g, ' ').trim() || '_';
+  const segment = value.normalize('NFC').replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').replace(/\s+/g, ' ').trim();
+  return !segment || segment === '.' || segment === '..' ? '_' : segment;
 }
 
 function runCode() {
@@ -406,6 +407,7 @@ async function prepareRunSnapshot(configId: number) {
             ASSIGNMENT_RESOURCES_DIR,
             `${Date.now()}_${crypto.randomBytes(6).toString('hex')}_${safeSegment(filename)}`
           );
+          fs.mkdirSync(path.dirname(cachePath), { recursive: true });
           fs.writeFileSync(cachePath, remote.buffer);
           await execute(
             `UPDATE assignment_resources
@@ -1338,7 +1340,7 @@ async function handleSubmission(req: any, res: any, run: any) {
     }
     approvalId = Number(approval.id);
   }
-  const baseDir = path.join(SUBMISSIONS_DIR, String(run.year), String(run.semester), String(run.grade), safeSegment(run.subject), safeSegment(run.room), safeSegment(run.domain_name));
+  const baseDir = path.join(ARTIFACTS_DIR, String(run.year), String(run.semester), String(run.grade), safeSegment(run.subject), safeSegment(run.room), safeSegment(run.domain_name));
   fs.mkdirSync(baseDir, { recursive: true });
   const submissionBatchId = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
   for (const [index, file] of files.entries()) {

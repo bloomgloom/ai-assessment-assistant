@@ -5,12 +5,12 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { assignmentExecute, assignmentQueryAll, assignmentQueryOne, assignmentTransaction } from '../services/assignmentDb';
 import { queryAll, queryOne } from '../services/db';
-import { UPLOADS_DIR, ensureDir, moveFileToTrash, resolveStoredPath, restoreTrashedFile, toStoredPath } from '../services/storage';
+import { EVALUATION_DOMAINS_DIR, ensureDir, moveFileToTrash, resolveStoredPath, restoreTrashedFile, toStoredPath } from '../services/storage';
 import { decodeUploadFilename } from '../services/filename';
 import { fetchGithubSource, fetchGithubText, githubFetchUrl, remoteFilename } from '../services/remoteGithub';
 
 const router = Router();
-const RESOURCE_DIR = path.join(UPLOADS_DIR, 'assignment-resources');
+const RESOURCE_DIR = path.join(EVALUATION_DOMAINS_DIR, 'assignment-resources');
 ensureDir(RESOURCE_DIR);
 
 function resourceCachePath(filename: string): string {

@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import ExcelJS from 'exceljs';
 import { queryAll, queryOne, execute, transaction } from '../services/db';
-import { UPLOADS_DIR, ensureDir } from '../services/storage';
+import { ACHIEVEMENT_STANDARDS_DIR, EVALUATION_DOMAINS_DIR, TEMP_DIR, ensureDir } from '../services/storage';
 import { decodeUploadFilename } from '../services/filename';
 import { parseAreaManagementExcel, parseAchievementStandardsExcel } from '../services/excel';
 import { treeBackupFilename } from '../services/backupFilename';
@@ -15,8 +15,8 @@ import {
 } from './assignmentConfigs';
 
 const router = Router();
-const CRITERIA_UPLOAD_DIR = path.join(UPLOADS_DIR, 'criteria');
-const DOMAIN_UPLOAD_DIR = path.join(UPLOADS_DIR, 'domain');
+const CRITERIA_UPLOAD_DIR = ACHIEVEMENT_STANDARDS_DIR;
+const DOMAIN_UPLOAD_DIR = path.join(EVALUATION_DOMAINS_DIR, 'domain-sources');
 ensureDir(CRITERIA_UPLOAD_DIR);
 ensureDir(DOMAIN_UPLOAD_DIR);
 
@@ -31,12 +31,9 @@ function sourceUpload(dir: string) {
 
 const criteriaUpload = sourceUpload(CRITERIA_UPLOAD_DIR);
 const domainUpload = sourceUpload(DOMAIN_UPLOAD_DIR);
-const tempUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, CRITERIA_UPLOAD_DIR),
-    filename: (_req, file, cb) => cb(null, `${Date.now()}_${decodeUploadFilename(file.originalname)}`),
-  }),
-});
+const CONFIG_IMPORT_DIR = path.join(TEMP_DIR, 'criteria-import');
+ensureDir(CONFIG_IMPORT_DIR);
+const tempUpload = sourceUpload(CONFIG_IMPORT_DIR);
 
 function safeDownloadName(name: string): string {
   return encodeURIComponent(name).replace(/['()]/g, escape);

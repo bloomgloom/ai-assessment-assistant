@@ -2,17 +2,17 @@ import fs from 'fs';
 import path from 'path';
 
 const PROJECT_ROOT = path.resolve(__dirname, '../../..');
-const DEFAULT_STORAGE_ROOT = path.join(PROJECT_ROOT, '..', 'storage');
+const DEFAULT_STORAGE_ROOT = path.join(PROJECT_ROOT, 'storage');
 
 export const STORAGE_ROOT = path.resolve(process.env.APP_STORAGE_DIR || DEFAULT_STORAGE_ROOT);
 export const DATA_DIR = path.join(STORAGE_ROOT, 'data');
 export const UPLOADS_DIR = path.join(STORAGE_ROOT, 'uploads');
 export const LOGS_DIR = path.join(STORAGE_ROOT, 'logs');
 export const TRASH_DIR = path.join(STORAGE_ROOT, 'trash');
-export const SUBMISSIONS_DIR = path.join(UPLOADS_DIR, 'submissions');
-export const TEMP_DIR = path.join(UPLOADS_DIR, 'assignment-temp');
-export const RUN_RESOURCES_DIR = path.join(UPLOADS_DIR, 'assignment-run-resources');
-export const ASSIGNMENT_RESOURCES_DIR = path.join(UPLOADS_DIR, 'assignment-resources');
+export const ARTIFACTS_DIR = path.join(UPLOADS_DIR, 'assessment', 'artifacts');
+export const TEMP_DIR = path.join(STORAGE_ROOT, 'temp', 'assignment');
+export const RUN_RESOURCES_DIR = path.join(STORAGE_ROOT, 'generated', 'assignment-runs', 'resources');
+export const ASSIGNMENT_RESOURCES_DIR = path.join(UPLOADS_DIR, 'evaluation-domains', 'assignment-resources');
 
 export function ensureDir(dir: string) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -31,7 +31,7 @@ export function resolveStoredPath(filepath: string): string {
   return path.isAbsolute(filepath) ? filepath : path.join(STORAGE_ROOT, filepath);
 }
 
-[DATA_DIR, LOGS_DIR, TRASH_DIR, UPLOADS_DIR, SUBMISSIONS_DIR, TEMP_DIR, RUN_RESOURCES_DIR, ASSIGNMENT_RESOURCES_DIR].forEach(ensureDir);
+[DATA_DIR, LOGS_DIR, TRASH_DIR, TEMP_DIR].forEach(ensureDir);
 
 export function moveFileToTrash(filepath: string, category: string): string {
   const source = resolveStoredPath(filepath);

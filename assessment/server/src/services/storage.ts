@@ -13,7 +13,12 @@ export const DATA_DIR = path.join(STORAGE_ROOT, 'data');
 export const UPLOADS_DIR = path.join(STORAGE_ROOT, 'uploads');
 export const LOG_DIR = path.join(STORAGE_ROOT, 'logs');
 export const TRASH_DIR = path.join(STORAGE_ROOT, 'trash');
-export const LEGACY_UPLOADS_DIR = path.join(PROJECT_ROOT, 'server', 'uploads');
+export const ACHIEVEMENT_STANDARDS_DIR = path.join(UPLOADS_DIR, 'achievement-standards');
+export const EVALUATION_DOMAINS_DIR = path.join(UPLOADS_DIR, 'evaluation-domains');
+export const ACTIVITY_RECORDS_DIR = path.join(UPLOADS_DIR, 'activity-records');
+export const ASSESSMENT_DIR = path.join(UPLOADS_DIR, 'assessment');
+export const ARTIFACTS_DIR = path.join(ASSESSMENT_DIR, 'artifacts');
+export const TEMP_DIR = path.join(STORAGE_ROOT, 'temp');
 export const STORAGE_CONFIG_SOURCE = process.env.APP_STORAGE_DIR ? 'env' : 'default';
 
 export function ensureDir(dir: string) {
@@ -30,24 +35,12 @@ export function toStoredPath(filepath: string): string {
   const relativePath = path.relative(STORAGE_ROOT, absolutePath);
   if (!relativePath.startsWith('..') && !path.isAbsolute(relativePath)) return relativePath;
 
-  const marker = `${path.sep}uploads${path.sep}`;
-  const markerIndex = absolutePath.indexOf(marker);
-  if (markerIndex >= 0) {
-    return path.join('uploads', absolutePath.slice(markerIndex + marker.length));
-  }
   return filepath;
 }
 
 export function resolveStoredPath(filepath: string): string {
   if (!filepath) return '';
-  if (!path.isAbsolute(filepath)) return path.join(STORAGE_ROOT, filepath);
-
-  const marker = `${path.sep}uploads${path.sep}`;
-  const markerIndex = path.resolve(filepath).indexOf(marker);
-  if (markerIndex >= 0) {
-    return path.join(UPLOADS_DIR, path.resolve(filepath).slice(markerIndex + marker.length));
-  }
-  return filepath;
+  return path.isAbsolute(filepath) ? filepath : path.join(STORAGE_ROOT, filepath);
 }
 
 export function moveFileToTrash(filepath: string, category: string): string {
