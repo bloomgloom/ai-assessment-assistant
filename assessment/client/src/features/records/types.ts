@@ -9,6 +9,7 @@ export interface ClassItem {
   room: string;
   scoring_filename: string;
   comments_filename: string;
+  has_written_exam?: number;
 }
 
 export interface Student {
@@ -33,12 +34,16 @@ export interface WrittenExam {
   file_id?: number | null;
   filename?: string | null;
   uploaded_at?: string | null;
+  questions: string[];
 }
+
+export type WrittenAnswer = { value: string; wrong: boolean };
 
 export interface WrittenExamScore {
   student_id: number;
   domain_name: string;
   score: string;
+  answers: WrittenAnswer[];
   source_file_id?: number | null;
 }
 

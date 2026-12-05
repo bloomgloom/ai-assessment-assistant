@@ -453,19 +453,8 @@ function launcherHtml() {
     border-color: #2563eb;
     box-shadow: 0 12px 30px rgba(37, 99, 235, 0.16);
   }
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    height: 28px;
-    padding: 0 10px;
-    border-radius: 999px;
-    background: #eef2ff;
-    color: #3730a3;
-    font-size: 12px;
-    font-weight: 700;
-  }
   .title {
-    margin: 26px 0 12px;
+    margin: 0 0 12px;
     font-size: 28px;
     font-weight: 800;
   }
@@ -504,12 +493,10 @@ function launcherHtml() {
   <div class="wrap">
     <div class="grid">
       <a class="card" href="app://start/assignment">
-        <span class="badge">LAN</span>
         <div class="title">평가 실시</div>
         <p class="desc">수행 평가를 실시합니다. <br>학생들에게 평가 안내 및 관련 자료를 배포하고, 학생 산출물을 취합합니다.</p>
       </a>
       <a class="card" href="app://start/assessment">
-        <span class="badge">Local</span>
         <div class="title">평가 관리</div>
         <p class="desc">평가 영역·기준·안내 등을 평가를 준비하고,<br> 채점 및 세특 등의 평과 결과를 관리합니다.</p>
       </a>

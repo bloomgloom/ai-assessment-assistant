@@ -186,7 +186,7 @@ router.get('/classes/:classId/written-exams', async (req: Request, res: Response
 
   const exams = await queryAll<{
     domain_name: string; max_score: number; ratio: number; sort_order: number;
-    file_id: number | null; filename: string | null; uploaded_at: string | null;
+    file_id: number | null; filename: string | null; uploaded_at: string | null; questions: string | null;
   }>(
     `SELECT sd.name AS domain_name,
             sd.max_score AS max_score,
@@ -194,22 +194,95 @@ router.get('/classes/:classId/written-exams', async (req: Request, res: Response
             sd.sort_order AS sort_order,
             wf.id AS file_id,
             wf.filename AS filename,
+            wf.questions AS questions,
             wf.uploaded_at AS uploaded_at
      FROM subject_domains sd
      LEFT JOIN written_exam_files wf
-       ON wf.class_id=? AND wf.domain_name=sd.name
+       ON wf.class_id=? AND wf.domain_name=sd.name AND wf.source_kind='answer-sheet'
      WHERE sd.year=? AND sd.semester=? AND sd.grade=? AND sd.subject=? AND sd.eval_type='지필'
-     ORDER BY sd.sort_order, sd.id`,
-    [classId, cls.year, cls.semester, cls.grade, cls.subject]
+     UNION ALL
+     SELECT wf.domain_name, wf.max_score, 0, 2147483647, wf.id, wf.filename, wf.questions, wf.uploaded_at
+     FROM written_exam_files wf
+     WHERE wf.class_id=? AND wf.source_kind='answer-sheet'
+       AND NOT EXISTS (
+         SELECT 1 FROM subject_domains sd
+         WHERE sd.year=? AND sd.semester=? AND sd.grade=? AND sd.subject=? AND sd.eval_type='지필' AND sd.name=wf.domain_name
+       )
+     ORDER BY sort_order, domain_name`,
+    [classId, cls.year, cls.semester, cls.grade, cls.subject, classId, cls.year, cls.semester, cls.grade, cls.subject]
   );
 
-  const scores = await queryAll<{ student_id: number; domain_name: string; score: string; source_file_id: number | null }>(
-    `SELECT student_id, domain_name, score, source_file_id
-     FROM written_exam_scores
-     WHERE class_id=?`,
+  const scores = await queryAll<{ student_id: number; domain_name: string; score: string; answers: string; source_file_id: number }>(
+    `SELECT ws.student_id, ws.domain_name, ws.score, ws.answers, ws.source_file_id
+     FROM written_exam_scores ws JOIN written_exam_files wf ON wf.id=ws.source_file_id AND wf.source_kind='answer-sheet'
+     WHERE ws.class_id=?`,
     [classId]
   );
-  res.json({ exams, scores });
+  res.json({
+    exams: exams.map(exam => ({ ...exam, questions: JSON.parse(exam.questions || '[]') })),
+    scores: scores.map(score => ({ ...score, answers: JSON.parse(score.answers || '[]') })),
+  });
+});
+
+router.get('/classes/:classId/grade-cohort', async (req: Request, res: Response) => {
+  const classId = Number(req.params.classId);
+  if (!Number.isInteger(classId) || classId < 1) return res.status(400).json({ error: '강의실을 선택하세요.' });
+  try {
+    const cohort = `
+      FROM classes chosen
+      JOIN classes c ON c.year=chosen.year AND c.semester=chosen.semester
+        AND c.grade=chosen.grade AND c.subject=chosen.subject
+      JOIN class_students cs ON cs.class_id=c.id
+      WHERE chosen.id=?`;
+    const [students, performance, written, overrides] = await Promise.all([
+      queryAll(`SELECT cs.id AS studentId, cs.class_id AS classId ${cohort}`, [classId]),
+      queryAll(`
+        SELECT student_id AS studentId, domain,
+          CASE WHEN json_valid(content) THEN json_extract(content, '$.total') END AS score
+        FROM generated_content
+        WHERE content_type='scoring' AND student_id IN (SELECT cs.id ${cohort})
+      `, [classId]),
+      queryAll(`
+        SELECT ws.student_id AS studentId, ws.domain_name AS domain, ws.score
+        FROM written_exam_scores ws
+        JOIN written_exam_files wf ON wf.id=ws.source_file_id AND wf.class_id=ws.class_id AND wf.source_kind='answer-sheet'
+        WHERE ws.student_id IN (SELECT cs.id ${cohort})
+      `, [classId]),
+      queryAll(`
+        SELECT o.student_id AS studentId, o.grade, o.tie_key AS tieKey
+        FROM rank_grade_overrides o JOIN class_students cs ON cs.id=o.student_id
+        WHERE cs.class_id=?
+      `, [classId]),
+    ]);
+    res.json({ students, performance, written, overrides });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : '석차 산출용 과목 점수를 불러올 수 없습니다.' });
+  }
+});
+
+router.put('/classes/:classId/students/:studentId/rank-grade', async (req: Request, res: Response) => {
+  const classId = Number(req.params.classId);
+  const studentId = Number(req.params.studentId);
+  const { grade, tieKey } = req.body || {};
+  if (!Number.isInteger(classId) || !Number.isInteger(studentId) || classId < 1 || studentId < 1
+    || typeof tieKey !== 'string' || !/^\d+:-?\d+(?::\d+){5}$/.test(tieKey)
+    || (grade !== null && (!Number.isInteger(grade) || grade < 1 || grade > 5))) {
+    return res.status(400).json({ error: '석차 등급은 1부터 5까지의 숫자로 입력하세요.' });
+  }
+  try {
+    if (!await queryOne('SELECT id FROM class_students WHERE id=? AND class_id=?', [studentId, classId])) {
+      return res.status(404).json({ error: '강의실에서 학생을 찾을 수 없습니다.' });
+    }
+    if (grade === null) {
+      await execute('DELETE FROM rank_grade_overrides WHERE student_id=? AND tie_key=?', [studentId, tieKey]);
+    } else {
+      await execute(`INSERT INTO rank_grade_overrides(student_id, tie_key, grade) VALUES(?,?,?)
+        ON CONFLICT(student_id) DO UPDATE SET tie_key=excluded.tie_key, grade=excluded.grade`, [studentId, tieKey, grade]);
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : '석차 등급을 저장할 수 없습니다.' });
+  }
 });
 
 router.put('/students/:studentId/content', async (req: Request, res: Response) => {
@@ -243,34 +316,6 @@ router.put('/students/:studentId/content', async (req: Request, res: Response) =
     `, [studentId, content_type, domain, content]);
   });
   res.json({ ok: true });
-});
-
-router.put('/classes/:classId/written-scores', async (req: Request, res: Response) => {
-  const classId = Number(req.params.classId);
-  const items = Array.isArray(req.body?.items) ? req.body.items as Array<{ student_id: number; domain_name: string; score: string }> : [];
-  const lockedRows = await queryAll<{ student_id: number; domain_name: string }>(
-    `SELECT student_id, domain_name
-     FROM written_exam_scores
-     WHERE class_id=? AND source_file_id IS NOT NULL`,
-    [classId]
-  );
-  const locked = new Set(lockedRows.map(row => `${row.student_id}::${row.domain_name}`));
-
-  await transaction(async () => {
-    for (const item of items) {
-      const studentId = Number(item.student_id);
-      const domainName = String(item.domain_name || '').trim();
-      if (!studentId || !domainName || locked.has(`${studentId}::${domainName}`)) continue;
-      await execute(
-        `INSERT INTO written_exam_scores(class_id, student_id, domain_name, score, source_file_id, updated_at)
-         VALUES(?,?,?,?,NULL,datetime('now'))
-         ON CONFLICT(class_id, student_id, domain_name)
-         DO UPDATE SET score=excluded.score, source_file_id=NULL, updated_at=excluded.updated_at`,
-        [classId, studentId, domainName, String(item.score ?? '')]
-      );
-    }
-  });
-  res.json({ ok: true, saved: items.length });
 });
 
 router.get('/export/:classId', async (req: Request, res: Response) => {

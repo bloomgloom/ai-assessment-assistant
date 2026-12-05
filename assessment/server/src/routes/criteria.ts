@@ -150,6 +150,12 @@ router.get('/subjects', async (req: Request, res: Response) => {
       [sub.year, sub.semester, sub.grade, sub.subject]
     );
 
+    const writtenDomains = await queryAll<{ name: string; max_score: number; sort_order: number }>(
+      `SELECT name, max_score, sort_order FROM subject_domains
+       WHERE year=? AND semester=? AND grade=? AND subject=? AND eval_type='지필' AND sort_order>=0
+       ORDER BY sort_order, id`,
+      [sub.year, sub.semester, sub.grade, sub.subject]
+    );
     const customDomains = await queryAll<{ id: number; name: string }>(
       `SELECT id, name FROM custom_domains WHERE year=? AND semester=? AND grade=? AND subject=?
        UNION ALL
@@ -172,6 +178,7 @@ router.get('/subjects', async (req: Request, res: Response) => {
     result.push({
       ...sub,
       fixedDomains,
+      writtenDomains,
       customDomains,
       has_source: Number(hasSourceRow?.has_source ?? 0),
       has_lesson_source: lessonSource && (lessonSource.source_filename || lessonSource.source_filepath || lessonSource.excel_path) ? 1 : 0,

@@ -424,6 +424,7 @@ router.post('/reset', async (_req: Request, res: Response) => {
     // criteria_sets 삭제 시 comments_criteria, eval_domains 자동 삭제
     await execute('DELETE FROM classes');
     await execute('DELETE FROM subject_domains');
+    await execute('DELETE FROM written_exam_documents');
     await execute('DELETE FROM achievement_standards');
     await execute('DELETE FROM domain_comments');
     await execute('DELETE FROM domain_eval');

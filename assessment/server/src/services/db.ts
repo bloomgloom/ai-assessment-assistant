@@ -241,6 +241,8 @@ export async function initDb(): Promise<void> {
       filename    TEXT    NOT NULL,
       filepath    TEXT    NOT NULL,
       max_score   REAL    NOT NULL DEFAULT 0,
+      source_kind TEXT    NOT NULL DEFAULT 'legacy',
+      questions   TEXT    NOT NULL DEFAULT '[]',
       uploaded_at TEXT    DEFAULT (datetime('now')),
       UNIQUE(class_id, domain_name)
     );
@@ -251,9 +253,28 @@ export async function initDb(): Promise<void> {
       student_id     INTEGER NOT NULL REFERENCES class_students(id) ON DELETE CASCADE,
       domain_name    TEXT    NOT NULL,
       score          TEXT    NOT NULL DEFAULT '',
+      answers        TEXT    NOT NULL DEFAULT '[]',
       source_file_id INTEGER REFERENCES written_exam_files(id) ON DELETE SET NULL,
       updated_at     TEXT    DEFAULT (datetime('now')),
       UNIQUE(class_id, student_id, domain_name)
+    );
+
+    CREATE TABLE IF NOT EXISTS rank_grade_overrides (
+      student_id INTEGER PRIMARY KEY REFERENCES class_students(id) ON DELETE CASCADE,
+      tie_key TEXT NOT NULL,
+      grade INTEGER NOT NULL CHECK(grade BETWEEN 1 AND 5)
+    );
+
+    CREATE TABLE IF NOT EXISTS written_exam_documents (
+      year INTEGER NOT NULL,
+      semester INTEGER NOT NULL,
+      grade INTEGER NOT NULL,
+      subject TEXT NOT NULL,
+      domain_name TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('items', 'paper')),
+      filename TEXT NOT NULL,
+      filepath TEXT NOT NULL,
+      PRIMARY KEY(year, semester, grade, subject, domain_name, kind)
     );
 
     CREATE TABLE IF NOT EXISTS ai_batch_jobs (
@@ -382,6 +403,9 @@ export async function initDb(): Promise<void> {
   `);
 
   await ensureColumn('classes', 'scoring_filename', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn('written_exam_files', 'source_kind', "TEXT NOT NULL DEFAULT 'legacy'");
+  await ensureColumn('written_exam_files', 'questions', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureColumn('written_exam_scores', 'answers', "TEXT NOT NULL DEFAULT '[]'");
   await ensureColumn('classes', 'scoring_filepath', "TEXT NOT NULL DEFAULT ''");
   await ensureColumn('classes', 'comments_filename', "TEXT NOT NULL DEFAULT ''");
   await ensureColumn('classes', 'comments_filepath', "TEXT NOT NULL DEFAULT ''");

@@ -38,6 +38,7 @@ function buildDomainTree(subjects: SubjectItem[]): DomainTreeNode[] {
   return buildAcademicTree(subjects, {
     keyPrefixes: DOMAIN_TREE_KEY_PREFIXES,
     getDomainEntries: ([sub]) => [
+      ...(sub.writtenDomains || []).map(domain => ({ name: domain.name, subject: sub, isCustom: false })),
       ...sub.fixedDomains.map(domain => ({ name: domain.name, subject: sub, isCustom: false })),
       ...sub.customDomains.map(domain => ({ name: domain.name, subject: sub, isCustom: true })),
     ],

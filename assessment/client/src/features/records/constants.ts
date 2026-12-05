@@ -6,6 +6,10 @@ export const ACTIVITY_TREE_COLLAPSED_KEY = 'activityTreeCollapsed';
 export const ACTIVITY_TREE_OPEN_STATES_KEY = 'activityTreeOpenStates';
 export const ACTIVITY_LAST_CLASS_KEY = 'activityPage_lastClassId';
 export const RECORDS_VIEW_PREFS_PREFIX = 'recordsPage_viewPrefs';
+export const RECORDS_CELL_HOVER_DELAY_MS = 400;
+const WRITTEN_EXAM_FILTER_PREFIX = '__WRITTEN_EXAM__:';
+export const writtenExamFilter = (name: string) => WRITTEN_EXAM_FILTER_PREFIX + name;
+export const isWrittenExamFilter = (value: string) => value.startsWith(WRITTEN_EXAM_FILTER_PREFIX);
 export const SUBJECT_COMPREHENSIVE_DOMAIN = '__SUBJECT_COMPREHENSIVE__';
 
 export const RECORDS_PAGE_TEXT = {

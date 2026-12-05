@@ -13,6 +13,7 @@ import aiRouter from './routes/ai';
 import assignmentConfigsRouter from './routes/assignmentConfigs';
 import lessonPlansRouter from './routes/lessonPlans';
 import activityRouter from './routes/activity';
+import writtenExamDocumentsRouter from './routes/writtenExamDocuments';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -38,6 +39,7 @@ app.use('/api/ai', aiRouter);
 app.use('/api/assignment-configs', assignmentConfigsRouter);
 app.use('/api/lesson-plans', lessonPlansRouter);
 app.use('/api/activity', activityRouter);
+app.use('/api/written-exam-documents', writtenExamDocumentsRouter);
 
 // 프로덕션: 빌드된 클라이언트 서빙
 const clientDist = path.join(__dirname, '../../client/dist');

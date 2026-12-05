@@ -48,6 +48,7 @@ const planColumnDefaults = {
   lessonNo: 80, progress: 240, content: 420, memo: 360,
   kind: 120, sourceFiles: 280, prompt: 420, delete: 48,
 } as const;
+const planSelectionWidth = 36;
 
 function sameScope(a: AcademicSubjectScope | null, b: AcademicSubjectScope) {
   return !!a && a.year === b.year && a.semester === b.semester && a.grade === b.grade && a.subject === b.subject;
@@ -96,6 +97,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   const [selected, setSelected] = useState<LessonSubject | null>(() => embeddedSubject ? { ...embeddedSubject, has_source: Number(embeddedSubject.has_lesson_source || 0) } : null);
   const [settings, setSettings] = useState<PlanSettings>(emptySettings);
   const [rows, setRows] = useState<PlanRow[]>([]);
+  const [checkedRows, setCheckedRows] = useState<Set<string>>(() => new Set());
   const [savedSettings, setSavedSettings] = useState<PlanSettings>(emptySettings);
   const [savedRows, setSavedRows] = useState<PlanRow[]>([]);
   const [missing, setMissing] = useState<string[]>([]);
@@ -159,6 +161,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
       const nextRows = (data.rows || []) as PlanRow[];
       setSettings(nextSettings);
       setRows(nextRows);
+      setCheckedRows(new Set());
       setSavedSettings(nextSettings);
       setSavedRows(nextRows);
       setMissing(data.missingSourceFiles || []);
@@ -171,8 +174,8 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   const isDirty = JSON.stringify(settings) !== JSON.stringify(savedSettings)
     || (settings.record_mode === 'app' && JSON.stringify(rows) !== JSON.stringify(savedRows));
   useEffect(() => {
-    setHasUnsavedChanges(isDirty);
-    return () => setHasUnsavedChanges(false);
+    setHasUnsavedChanges(isDirty, 'lesson-plans');
+    return () => setHasUnsavedChanges(false, 'lesson-plans');
   }, [isDirty, setHasUnsavedChanges]);
   useEffect(() => {
     if (!isDirty) return;
@@ -264,7 +267,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   };
 
   const handleRefresh = async () => {
-    if (!selected) return;
+    if (!selected || !canDiscardChanges()) return;
     setRefreshing(true);
     try {
       await reloadSubjects();
@@ -305,6 +308,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
       });
       const parsed = parseAiJson(response.data.result);
       setRows((parsed.items || []).map((item: any) => ({ ...item, id: crypto.randomUUID() })));
+      setCheckedRows(new Set());
     } catch (error: any) { alert(error?.response?.data?.error || '차시 계획 생성에 실패했습니다.'); }
     finally { setGenerating(null); }
   };
@@ -334,6 +338,17 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
 
   const locked = settings.record_mode === 'excel';
   const activeLessonTab = embeddedTab || tab;
+  const allChecked = rows.length > 0 && checkedRows.size === rows.length;
+  const toggleRow = (id: string, checked: boolean) => setCheckedRows(previous => {
+    const next = new Set(previous);
+    if (checked) next.add(id);
+    else next.delete(id);
+    return next;
+  });
+  const deleteRows = (ids: Set<string>) => {
+    setRows(current => current.filter(row => !ids.has(row.id)));
+    setCheckedRows(current => new Set([...current].filter(id => !ids.has(id))));
+  };
   const updateRow = (index: number, field: keyof PlanRow, value: string | number) => setRows(current => current.map((row, i) => i === index ? { ...row, [field]: value } : row));
   const insertRow = (index: number) => setRows(current => {
     const lessonNo = index === 0 ? 1 : Math.max(1, Math.trunc(Number(current[index - 1]?.lessonNo || 0))) + 1;
@@ -345,7 +360,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
     return [...current.slice(0, index), row, ...shifted];
   });
   const planWidths = Object.fromEntries(Object.entries(planColumnDefaults).map(([key, width]) => [key, columnWidth(key, width)])) as Record<keyof typeof planColumnDefaults, number>;
-  const planTableWidth = Object.values(planWidths).reduce((sum, width) => sum + width, 0);
+  const planTableWidth = Object.values(planWidths).reduce((sum, width) => sum + width, locked ? 0 : planSelectionWidth);
   const headerActions = selected ? [
     { key: 'refresh', icon: <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />, disabled: refreshing || uploading, onClick: handleRefresh, title: '새로고침', ariaLabel: '새로고침' },
     { key: 'save', label: saving ? '저장 중...' : '저장', icon: <Save size={14} />, variant: 'primary' as const, disabled: saving, onClick: handleSave, title: '저장', ariaLabel: '저장' },
@@ -385,7 +400,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
       },
     }}
     header={{ eyebrow: selected ? `${selected.year}학년도 ${selected.semester}학기 ${selected.grade}학년` : undefined, title: selected?.subject || '수업 계획 관리', actions: headerActions }}
-    tabs={selected ? { value: tab, onChange: setTab, tabs: [
+    tabs={selected ? { value: tab, onChange: (value: LessonTab) => { if (value !== tab && canDiscardChanges()) setTab(value); }, tabs: [
       { value: 'plans', label: '차시 계획', icon: <CalendarRange size={14} />, color: 'green' },
       { value: 'records', label: '기록 기준', icon: <BookOpen size={14} />, color: 'blue' },
       { value: 'comprehensive', label: '종합 기준', icon: <Sparkles size={14} />, color: 'purple' },
@@ -399,28 +414,47 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
           {locked && <div className="rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">{settings.source_filename || '선택한 일지 엑셀'}에서 불러온 차시 계획입니다. 파일 연결을 해제하기 전에는 수정하거나 행을 추가할 수 없습니다.</div>}
           {!locked && <AiGenerateBox label="차시 계획 자동 생성" placeholder="차시 계획 생성을 위한 지시사항을 입력하세요." value={planInstruction} onChange={setPlanInstruction} onGenerate={generatePlans} generating={generating === 'plans'} />}
           {missing.length > 0 && <div className="rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">산출물 원본 파일을 찾지 못했습니다: {missing.join(', ')}</div>}
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-gray-200 bg-white scrollbar-stable">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white">
+            {!locked && <div className="flex shrink-0 justify-end border-b border-gray-200 px-2 py-1.5">
+              <button type="button" className="btn-secondary text-red-700 disabled:opacity-50"
+                disabled={!checkedRows.size || saving}
+                onClick={() => deleteRows(checkedRows)}>삭제</button>
+            </div>}
+            <div className="min-h-0 flex-1 overflow-auto scrollbar-stable">
             <div className="w-max pb-16 pl-4 pr-24">
               <table ref={tableRef} className="records-table border-collapse text-left text-xs" style={{ tableLayout: 'fixed', width: planTableWidth, minWidth: planTableWidth }}>
-                <colgroup>{(['lessonNo','progress','content','memo','kind','sourceFiles','prompt','delete'] as const).map(key => <col key={key} style={{ width: planWidths[key], minWidth: planWidths[key] }} />)}</colgroup>
+                <colgroup>{!locked && <col style={{ width: planSelectionWidth }}/>}
+                  {(['lessonNo','progress','content','memo','kind','sourceFiles','prompt','delete'] as const).map(key => <col key={key} style={{ width: planWidths[key], minWidth: planWidths[key] }} />)}
+                </colgroup>
                 <thead className="sticky top-0 z-20 bg-gray-50 shadow-sm"><tr className="group/plan-head border-b border-gray-200">
+                  {!locked && <th scope="col" className="border-r text-center">
+                    <input type="checkbox" aria-label="모든 차시 선택" checked={allChecked} disabled={!rows.length}
+                      ref={node => { if (node) node.indeterminate = !allChecked && checkedRows.size > 0; }}
+                      onChange={event => setCheckedRows(new Set(event.target.checked ? rows.map(row => row.id) : []))}
+                      className="accent-blue-600"/>
+                  </th>}
                   {([['lessonNo','차시'],['progress','진도'],['content','내용'],['memo','메모'],['kind','종류'],['sourceFiles','산출물'],['prompt','프롬프트'],['delete','']] as const).map(([key,label], columnIndex) => <th key={key} className="relative border-r px-3 py-2 text-center font-medium text-gray-600 select-none" style={{ width: planWidths[key], minWidth: planWidths[key] }}>{label}{columnIndex === 0 && !locked && <button type="button" className="absolute bottom-0 left-0 z-30 -translate-x-1/2 translate-y-1/2 rounded-full border border-blue-200 bg-white p-0.5 text-blue-600 opacity-0 shadow-sm transition-opacity hover:bg-blue-50 group-hover/plan-head:opacity-100 focus:opacity-100" title="맨 위에 행 추가" onClick={() => insertRow(0)}><Plus size={12}/></button>}<div className="records-table-column-resize-handle absolute inset-y-0 right-0 z-10 cursor-col-resize" onMouseDown={event => handleColumnResizeStart(event,key,planColumnDefaults[key])}/></th>)}
                 </tr></thead>
                 <tbody>
                   {rows.map((row, index) => {
                     const height = rowHeight(row.id);
                     return <tr key={row.id} className="records-table-row group/plan-row border-b border-gray-100 align-top">
+                      {!locked && <td className="border-r text-center align-middle">
+                        <input type="checkbox" aria-label={`${row.lessonNo}차시 선택`} checked={checkedRows.has(row.id)}
+                          onChange={event => toggleRow(row.id, event.target.checked)} className="accent-blue-600"/>
+                      </td>}
                       <td className="group/insert relative border-r p-1">{!locked && index > 0 && <button type="button" className="absolute left-0 top-0 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border border-blue-200 bg-white p-0.5 text-blue-600 opacity-0 shadow-sm transition-opacity group-hover/insert:opacity-100 focus:opacity-100" title="이 위에 행 추가" onClick={() => insertRow(index)}><Plus size={12}/></button>}<input className="input w-full px-2 text-center text-xs disabled:bg-gray-100 disabled:text-gray-400" style={{ height }} disabled={locked} type="number" min={1} step={1} value={row.lessonNo} onChange={event => updateRow(index,'lessonNo',Math.max(1,Math.trunc(Number(event.target.value)||1)))} data-row={index} data-col={0} onKeyDown={event => handleKeyNavigation(event,index,0)}/>{renderCellResizeHandles(row.id,'lessonNo',planColumnDefaults.lessonNo)}</td>
                       {(['progress','content','memo'] as const).map((field, fieldIndex) => <td key={field} className="relative border-r p-1"><StableTextarea className="textarea w-full resize-none text-xs disabled:bg-gray-100 disabled:text-gray-400" style={{ height, minHeight: 40 }} disabled={locked} value={row[field]} onChange={event => updateRow(index,field,event.target.value)} data-row={index} data-col={fieldIndex+1} onKeyDown={event => handleKeyNavigation(event,index,fieldIndex+1)}/>{renderCellResizeHandles(row.id,field,planColumnDefaults[field])}</td>)}
                       <td className="relative border-r p-1"><select className="input w-full px-2 text-xs disabled:bg-gray-100 disabled:text-gray-400" style={{ height }} disabled={locked} value={row.kind} onChange={event => updateRow(index,'kind',event.target.value)} data-row={index} data-col={4} onKeyDown={event => handleKeyNavigation(event,index,4)}>{['개념','실습','탐구','기타'].map(value => <option key={value}>{value}</option>)}</select>{renderCellResizeHandles(row.id,'kind',planColumnDefaults.kind)}</td>
                       {(['sourceFiles','prompt'] as const).map((field, fieldIndex) => <td key={field} className="relative border-r p-1"><StableTextarea className="textarea w-full resize-none text-xs disabled:bg-gray-100 disabled:text-gray-400" style={{ height, minHeight: 40 }} disabled={locked} value={row[field]} onChange={event => updateRow(index,field,event.target.value)} data-row={index} data-col={fieldIndex+5} onKeyDown={event => handleKeyNavigation(event,index,fieldIndex+5)}/>{renderCellResizeHandles(row.id,field,planColumnDefaults[field])}</td>)}
-                      <td className="relative border-r p-1 text-center"><div className="flex items-center justify-center" style={{ height }}>{!locked && <button className="rounded p-1 text-red-400 hover:bg-red-50" title="행 삭제" onClick={() => setRows(current => current.filter((_, i) => i !== index))}><Trash2 size={13}/></button>}</div>{renderCellResizeHandles(row.id,'delete',planColumnDefaults.delete)}</td>
+                      <td className="relative border-r p-1 text-center"><div className="flex items-center justify-center" style={{ height }}>{!locked && <button className="rounded p-1 text-red-400 hover:bg-red-50" title="행 삭제" onClick={() => deleteRows(new Set([row.id]))}><Trash2 size={13}/></button>}</div>{renderCellResizeHandles(row.id,'delete',planColumnDefaults.delete)}</td>
                     </tr>;
                   })}
-                  {rows.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">차시 계획이 없습니다.</td></tr>}
-                  {!locked && rows.length > 0 && <tr className="group/insert-last h-8"><td className="relative border-r"><button type="button" className="absolute left-0 top-0 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border border-blue-200 bg-white p-0.5 text-blue-600 opacity-0 shadow-sm transition-opacity group-hover/insert-last:opacity-100 focus:opacity-100" title="맨 아래에 행 추가" onClick={() => insertRow(rows.length)}><Plus size={12}/></button></td><td colSpan={7}/></tr>}
+                  {rows.length === 0 && <tr><td colSpan={locked ? 8 : 9} className="px-4 py-8 text-center text-gray-400">차시 계획이 없습니다.</td></tr>}
+                  {!locked && rows.length > 0 && <tr className="group/insert-last h-8"><td className="border-r"/><td className="relative border-r"><button type="button" className="absolute left-0 top-0 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border border-blue-200 bg-white p-0.5 text-blue-600 opacity-0 shadow-sm transition-opacity group-hover/insert-last:opacity-100 focus:opacity-100" title="맨 아래에 행 추가" onClick={() => insertRow(rows.length)}><Plus size={12}/></button></td><td colSpan={7}/></tr>}
                 </tbody>
               </table>
+            </div>
             </div>
           </div>
         </div>}

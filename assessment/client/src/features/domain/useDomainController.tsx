@@ -145,8 +145,8 @@ export function useDomainController() {
   const domainRestoredRef = useRef(false);
 
   useEffect(() => {
-    setHasUnsavedChanges(isDirty);
-    return () => setHasUnsavedChanges(false);
+    setHasUnsavedChanges(isDirty, 'domains');
+    return () => setHasUnsavedChanges(false, 'domains');
   }, [isDirty, setHasUnsavedChanges]);
 
   useEffect(() => {
@@ -303,20 +303,22 @@ export function useDomainController() {
   }, [loadAssignment, loadSubjectComments]);
 
   const handleSelectDomain = useCallback((sub: SubjectItem, domain: string, isCustom: boolean) => {
-    if (isDirty && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) return;
+    if (useRecordsUnsavedStore.getState().hasUnsavedChanges && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) return;
     setSelectedSubject(sub);
     setSelectedDomain(domain);
     setIsCustomDomain(isCustom);
     setAllSubjectDomains([]);
     setEvalChecked(new Set());
     setCommentsChecked(new Set());
-    setActiveTab('standards');
-    loadCriteria(sub, domain, isCustom);
+    const written = sub.writtenDomains?.some(item => item.name === domain);
+    setActiveTab(written ? 'written-items' : 'standards');
+    if (written) setIsDirty(false);
+    else loadCriteria(sub, domain, isCustom);
     localStorage.setItem(DOMAIN_SELECTION_KEY, JSON.stringify(domainSelectionPayload(sub, domain)));
-  }, [isDirty, loadCriteria]);
+  }, [loadCriteria]);
 
   const handleSelectSubject = useCallback(async (sub: SubjectItem) => {
-    if (isDirty && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) return;
+    if (useRecordsUnsavedStore.getState().hasUnsavedChanges && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) return;
     setSelectedSubject(sub);
     setSelectedDomain(null);
     setIsCustomDomain(true);
@@ -326,7 +328,7 @@ export function useDomainController() {
     const dr = await criteriaApi.getSubjectDomains(sub.year, sub.semester, sub.grade, sub.subject);
     setAllSubjectDomains(dr.data);
     localStorage.setItem(DOMAIN_SELECTION_KEY, JSON.stringify(domainSelectionPayload(sub, null)));
-  }, [isDirty, loadCriteria]);
+  }, [loadCriteria]);
 
   useEffect(() => {
     if (!selectedSubject || subjects.length === 0) return;

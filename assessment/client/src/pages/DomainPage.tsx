@@ -11,7 +11,7 @@ export default function DomainPage() {
       header={domainPage.header}
       tabs={domainPage.tabs}
     >
-      <DomainContent {...domainPage.contentProps} />
+      {domainPage.writtenContent || <DomainContent {...domainPage.contentProps} />}
     </PageLayout>
   );
 }

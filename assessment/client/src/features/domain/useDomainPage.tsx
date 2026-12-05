@@ -7,11 +7,12 @@ import { useAiEnabled } from '../../hooks/useAiEnabled';
 import { useRecordsUnsavedStore } from '../../stores/recordsUnsavedStore';
 import { useEffect } from 'react';
 import { subscribeLessonJournalLinkChanged } from '../../components/common/LessonJournalLink';
+import { useWrittenExamWorkspace } from './useWrittenExamWorkspace';
 
 export function useDomainPage() {
   const domain = useDomainController();
+  const written = useWrittenExamWorkspace(domain.selectedSubject, domain.selectedDomain, domain.activeTab, domain.setIsDirty);
   const aiEnabled = useAiEnabled();
-  const hasUnsavedChanges = useRecordsUnsavedStore(state => state.hasUnsavedChanges);
   const lessonTab = ['lesson-plans', 'activity-records', 'activity-summary'].includes(domain.activeTab);
   useEffect(() => subscribeLessonJournalLinkChanged(() => { void domain.reloadSubjects(); }), [domain.reloadSubjects]);
 
@@ -133,16 +134,21 @@ export function useDomainPage() {
       title: domain.selectedSubject
         ? domain.selectedDomain ? domain.selectedDomain : domain.selectedSubject.subject
         : DOMAIN_PAGE_TEXT.sidebarTitle,
-      actions: headerActions,
+      actions: written.active ? written.actions : headerActions,
     },
     tabs: domain.selectedSubject ? {
       value: domain.activeTab,
-      tabs: domain.selectedDomain ? domainTabs : subjectTabs,
+      tabs: written.active ? [
+        { value: 'written-items' as const, label: '문항정보표', icon: <ClipboardCheck size={14}/> },
+        { value: 'written-paper' as const, label: '원안지 관리', icon: <FileText size={14}/> },
+      ] : domain.selectedDomain ? domainTabs : subjectTabs,
       onChange: (value: DomainTab) => {
-        if (value !== domain.activeTab && hasUnsavedChanges && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) return;
+        if (value === domain.activeTab) return;
+        if (useRecordsUnsavedStore.getState().hasUnsavedChanges && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) return;
         domain.setActiveTab(value);
       },
     } : undefined,
+    writtenContent: written.active ? written.content : null,
     contentProps: {
       selectedSubject: domain.selectedSubject,
       selectedDomain: domain.selectedDomain,

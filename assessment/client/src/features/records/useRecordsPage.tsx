@@ -1,9 +1,9 @@
-import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from 'react';
 import { recordsApi, criteriaApi, classesApi, aiApi, settingsApi, activityApi } from '../../lib/api';
 import { useAiBatchStore } from '../../stores/aiBatchStore';
 import { useRecordsUnsavedStore } from '../../stores/recordsUnsavedStore';
-import { Loader2, PanelLeftClose, PanelLeftOpen, Trash2 } from 'lucide-react';
-import { RECORDS_GUIDE_KEY, RECORDS_LAST_CLASS_KEY, RECORDS_PAGE_TEXT, RECORDS_VIEW_PREFS_PREFIX, SUBJECT_COMPREHENSIVE_DOMAIN } from './constants';
+import { Loader2, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { RECORDS_CELL_HOVER_DELAY_MS, RECORDS_GUIDE_KEY, RECORDS_LAST_CLASS_KEY, RECORDS_PAGE_TEXT, RECORDS_VIEW_PREFS_PREFIX, SUBJECT_COMPREHENSIVE_DOMAIN, isWrittenExamFilter, writtenExamFilter } from './constants';
 import { RecordsCollapsedTree } from './RecordsCollapsedTree';
 import { ClassItem, ContentItem, EvalItem, RecordsTreeNode, ScoreHistoryItem, ScoringContent, SpellcheckResult, Student, WrittenExam, WrittenExamScore } from './types';
 import { useRecordsHeader } from './useRecordsHeader';
@@ -21,16 +21,20 @@ import { ClaudeBatchResultsDialog, type ClaudeBatchResultJob } from '../../compo
 import { bulkExistingPolicyActions, isExistingArtifactsConflict, type BulkExistingPolicy } from '../../lib/bulkArtifactImport';
 import { hasSaveChanges } from '../../lib/saveChanges';
 import { ScoringReasonPopover } from './ScoringReasonPopover';
+import { achievementLevel, calculateGradeTotal, calculateRelativeGrades, GradeCohort, isFiveGradeCohort } from './gradeAnalysis';
+import { RankGradeValue } from './RankGradeValue';
 
 const ArtifactViewer = lazy(() => import('../../components/ArtifactViewer'));
 
 const RECORD_TEXTAREA_MIN_HEIGHT = 80;
+const rankTooltipTiming = { '--rank-hover-delay': `${RECORDS_CELL_HOVER_DELAY_MS}ms` } as CSSProperties;
 
 function getDomainColumnDefaultWidth(type: string) {
   if (type === 'comments' || type === 'comments_item') return 200;
   if (type === 'artifact') return 56;
   if (type === 'total') return 64;
   if (type === 'written') return 76;
+  if (type === 'written_answer') return 42;
   return 80;
 }
 
@@ -62,14 +66,6 @@ function stableContentStringify(value: unknown): string {
   return JSON.stringify(value ?? '');
 }
 
-function weightedScore(rawScore: unknown, maxScore: unknown, ratio: unknown): number {
-  const score = Number(rawScore) || 0;
-  const max = Number(maxScore) || 0;
-  const weight = Number(ratio) || 0;
-  if (!max || !weight) return 0;
-  return score * weight / max;
-}
-
 function formatScore(value: number): string {
   if (!Number.isFinite(value) || value === 0) return '';
   return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/\.?0+$/, '');
@@ -83,10 +79,20 @@ function buildSpellcheckDiff(originalText: string, correctedText: string): Chang
 }
 
 interface RecordsViewPrefs {
+  showWritten?: boolean;
+  writtenViewKey?: string;
   showScoring?: boolean;
   showComments?: boolean;
   showComprehensive?: boolean;
   domainFilter?: string;
+}
+
+function writtenViewKey(classId: number, exams: WrittenExam[]) {
+  return `${classId}:${exams.map(exam => exam.file_id).filter(Boolean).sort().join(',')}`;
+}
+
+function recordsDomainKey(domain: { name: string; __kind?: string }) {
+  return domain.__kind === 'written' ? `written:${domain.name}` : domain.name;
 }
 
 interface BulkZipUploadResultItem {
@@ -157,7 +163,8 @@ export function useRecordsPage() {
   const [commentsItemsMap, setCommentsItemsMap] = useState<Record<string, Array<{ title: string }>>>({});
   const [writtenExams, setWrittenExams] = useState<WrittenExam[]>([]);
   const [writtenScores, setWrittenScores] = useState<Record<string, string>>({});
-  const [savedWrittenScores, setSavedWrittenScores] = useState<Record<string, string>>({});
+  const [writtenAnswers, setWrittenAnswers] = useState<Record<string, WrittenExamScore['answers']>>({});
+  const [gradeCohort, setGradeCohort] = useState<{ classId: number; data: GradeCohort } | null>(null);
   const [scoreHistories, setScoreHistories] = useState<ScoreHistoryItem[]>([]);
   const [activeScoreReason, setActiveScoreReason] = useState<string | null>(null);
   const [manualScoreReasons, setManualScoreReasons] = useState<Record<string, string>>({});
@@ -215,9 +222,8 @@ export function useRecordsPage() {
   const batchGenerating = aiBatchJob?.status === 'running' || aiBatchJob?.status === 'stopping';
   const isDirty = useMemo(
     () => manualScoreEdits.size > 0
-      || stableContentStringify(contents) !== stableContentStringify(savedContents)
-      || stableContentStringify(writtenScores) !== stableContentStringify(savedWrittenScores),
-    [manualScoreEdits, contents, savedContents, writtenScores, savedWrittenScores]
+      || stableContentStringify(contents) !== stableContentStringify(savedContents),
+    [manualScoreEdits, contents, savedContents]
   );
   const scoreHistoriesByCell = useMemo(() => {
     const grouped: Record<string, ScoreHistoryItem[]> = {};
@@ -311,15 +317,9 @@ export function useRecordsPage() {
     setSelectedStudentIds(new Set());
 
     const subj = subjects.find(s => s.year === c.year && s.semester === c.semester && s.grade === c.grade && s.subject === c.subject);
-    if (!subj) return {
-      evalItemsMap: {} as Record<string, EvalItem[]>,
-      commentsItemsMap: {} as Record<string, Array<{ title: string }>>,
-      writtenExams: [] as WrittenExam[],
-    };
-
     // Load eval items for all fixed domains
     const eMap: Record<string, EvalItem[]> = {};
-    for (const fd of subj.fixedDomains) {
+    for (const fd of subj?.fixedDomains || []) {
       const er = await criteriaApi.getEval(c.year, c.semester, c.grade, c.subject, fd.name);
       eMap[fd.name] = er.data;
     }
@@ -327,7 +327,7 @@ export function useRecordsPage() {
 
     // Load comments activity items for all domains
     const siMap: Record<string, Array<{ title: string }>> = {};
-    const allDoms = [...subj.fixedDomains, ...subj.customDomains];
+    const allDoms = [...(subj?.fixedDomains || []), ...(subj?.customDomains || [])];
     await Promise.all(allDoms.map(async (d: any) => {
       try {
         const sr = await criteriaApi.getComments(c.year, c.semester, c.grade, c.subject, d.name);
@@ -337,11 +337,12 @@ export function useRecordsPage() {
     setCommentsItemsMap(siMap);
 
     // Load all content
-    const [cr, wr, ar, hr] = await Promise.all([
+    const [cr, wr, ar, hr, cohort] = await Promise.all([
       fetch(`/api/records/classes/${c.id}/content`),
       recordsApi.getWrittenExams(c.id),
       activityApi.getSemesterSummaries(c.id),
       recordsApi.getScoreHistory(c.id),
+      recordsApi.getGradeCohort(c.id).then(response => response.data as GradeCohort, () => null),
     ]);
     const cData = await cr.json() as ContentItem[];
     const map: Record<string, any> = {};
@@ -350,13 +351,16 @@ export function useRecordsPage() {
     }
     const writtenData = wr.data as { exams: WrittenExam[]; scores: WrittenExamScore[] };
     const writtenScoreMap: Record<string, string> = {};
+    const writtenAnswerMap: Record<string, WrittenExamScore['answers']> = {};
     for (const item of writtenData.scores || []) {
       writtenScoreMap[`${item.student_id}_${item.domain_name}`] = item.score ?? '';
+      writtenAnswerMap[`${item.student_id}_${item.domain_name}`] = item.answers;
     }
     setWrittenExams(writtenData.exams || []);
     setWrittenScores(writtenScoreMap);
-    setSavedWrittenScores(writtenScoreMap);
+    setWrittenAnswers(writtenAnswerMap);
     setScoreHistories(hr.data || []);
+    setGradeCohort(cohort && Array.isArray(cohort.students) ? { classId: c.id, data: cohort } : null);
     setManualScoreReasons({});
     setManualScoreEdits(new Set());
     setActivitySummaries(Object.fromEntries((ar.data || []).map((item: any) => [Number(item.student_id), String(item.summary || '')])));
@@ -367,7 +371,7 @@ export function useRecordsPage() {
     return { evalItemsMap: eMap, commentsItemsMap: siMap, writtenExams: writtenData.exams || [] };
   }, [subjects]);
 
-  const handleSelectClass = useCallback(async (c: ClassItem) => {
+  const handleSelectClass = useCallback(async (c: ClassItem, options?: { focusWritten?: string }) => {
     if (isDirty && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) return;
     restoringViewPrefsRef.current = true;
     setSelectedClass(c);
@@ -381,22 +385,27 @@ export function useRecordsPage() {
     const subj = subjects.find(s => s.year === c.year && s.semester === c.semester && s.grade === c.grade && s.subject === c.subject);
     const fixedDomains = subj?.fixedDomains || [];
     const allDomains = [...fixedDomains, ...(subj?.customDomains || [])];
-    const defaultShowScoring = fixedDomains.some((d: any) => hasScoringCriteria(loaded.evalItemsMap[d.name]))
-      || loaded.writtenExams.length > 0;
+    const hasPerformanceScoring = fixedDomains.some((d: any) => hasScoringCriteria(loaded.evalItemsMap[d.name]));
+    const hasWrittenExam = loaded.writtenExams.some(exam => exam.file_id);
     const defaultShowComments = allDomains.some((d: any) => (loaded.commentsItemsMap[d.name] || []).length > 0);
     const savedPrefs = readRecordsViewPrefs(c);
-    const restoredShowScoring = savedPrefs?.showScoring ?? defaultShowScoring;
+    const currentWrittenKey = writtenViewKey(c.id, loaded.writtenExams);
+    const newWrittenExam = hasWrittenExam && savedPrefs?.writtenViewKey !== currentWrittenKey;
+    const canOpenScoring = hasPerformanceScoring || loaded.writtenExams.length > 0;
+    const finalShowScoring = canOpenScoring && (
+      !!options?.focusWritten || newWrittenExam || savedPrefs?.showWritten === true
+        || (savedPrefs?.showScoring ?? (hasPerformanceScoring || hasWrittenExam))
+    );
     const restoredShowComments = savedPrefs?.showComments ?? defaultShowComments;
     const restoredShowComprehensive = savedPrefs?.showComprehensive ?? true;
     const allowedDomains = [
-      ...fixedDomains,
-      ...loaded.writtenExams.map((exam: WrittenExam) => ({ name: exam.domain_name })),
-      ...(restoredShowComments ? (subj?.customDomains || []) : []),
-    ].map((d: any) => d.name);
-    const restoredDomain = savedPrefs?.domainFilter && (savedPrefs.domainFilter === 'all' || allowedDomains.includes(savedPrefs.domainFilter))
-      ? savedPrefs.domainFilter
-      : 'all';
-    const finalShowScoring = defaultShowScoring ? restoredShowScoring : false;
+      ...fixedDomains.map((d: any) => d.name),
+      ...(restoredShowComments ? (subj?.customDomains || []).map((d: any) => d.name) : []),
+      ...(finalShowScoring ? loaded.writtenExams.map(exam => writtenExamFilter(exam.domain_name)) : []),
+    ];
+    const focused = options?.focusWritten ? writtenExamFilter(options.focusWritten) : '';
+    const restoredDomain = allowedDomains.includes(focused) ? focused
+      : savedPrefs?.domainFilter && allowedDomains.includes(savedPrefs.domainFilter) ? savedPrefs.domainFilter : 'all';
     const finalShowComments = defaultShowComments ? restoredShowComments : false;
     const finalShowComprehensive = !finalShowScoring && !finalShowComments && !restoredShowComprehensive
       ? true
@@ -409,6 +418,7 @@ export function useRecordsPage() {
       restoringViewPrefsRef.current = false;
       writeRecordsViewPrefs(c, {
         showScoring: finalShowScoring,
+        writtenViewKey: currentWrittenKey,
         showComments: finalShowComments,
         showComprehensive: finalShowComprehensive,
         domainFilter: restoredDomain,
@@ -440,26 +450,6 @@ export function useRecordsPage() {
     setSavedContents,
     onSelectClass: handleSelectClass,
   });
-
-  const handleDeleteClass = useCallback(async (c: ClassItem) => {
-    const label = `${c.year}학년도 ${c.semester}학기 ${c.grade}학년 ${c.subject} ${c.room}`;
-    if (!confirm(`"${label}" 강의실을 삭제하시겠습니까?\n채점 파일과 세특 파일도 함께 삭제됩니다.`)) return;
-    try {
-      await classesApi.delete(c.id);
-      if (selectedClass?.id === c.id) {
-        setSelectedClass(null);
-        setStudents([]);
-        setContents({});
-        setSavedContents({});
-        setWrittenExams([]);
-        setWrittenScores({});
-        setSavedWrittenScores({});
-      }
-      await loadData();
-    } catch (err: any) {
-      alert(err?.response?.data?.error || '삭제 중 오류가 발생했습니다.');
-    }
-  }, [selectedClass, loadData]);
 
   const handleDeleteScoring = useCallback(async (c: ClassItem) => {
     const label = `${c.year}학년도 ${c.semester}학기 ${c.grade}학년 ${c.subject} ${c.room}`;
@@ -499,16 +489,20 @@ export function useRecordsPage() {
     // Legacy support if needed, but tree no longer calls this.
   }, []);
 
-  const handleDeleteWrittenExam = useCallback(async (domainName: string) => {
-    if (!selectedClass) return;
-    if (!confirm(`"${domainName}" 지필 평가 파일을 삭제하시겠습니까?\n기존 점수는 유지되고 수동 수정 가능 상태로 바뀝니다.`)) return;
+  const handleDeleteWrittenExam = useCallback(async (classItem: ClassItem) => {
+    if (!confirm(`"${classItem.room}"의 지필 파일, 정오 및 점수를 삭제하시겠습니까?`)) return;
     try {
-      await classesApi.deleteWrittenExam(selectedClass.id, domainName);
-      await loadDomainData(selectedClass);
+      await classesApi.deleteWrittenExams(classItem.id);
+      setClasses(current => current.map(item => item.id === classItem.id ? { ...item, has_written_exam: 0 } : item));
+      if (selectedClass?.id === classItem.id) {
+        setWrittenExams(current => current.map(exam => ({ ...exam, file_id: null, filename: null, questions: [] })));
+        setWrittenScores({});
+        setWrittenAnswers({});
+      }
     } catch (err: any) {
       alert(err?.response?.data?.error || '지필 평가 파일 삭제 중 오류가 발생했습니다.');
     }
-  }, [selectedClass, loadDomainData]);
+  }, [selectedClass]);
 
   const updateContent = (studentId: number, type: 'scoring' | 'comments' | 'spellcheck', field: string, value: string, explicitDomain?: string) => {
     setContents(prev => {
@@ -571,10 +565,6 @@ export function useRecordsPage() {
         },
       };
     });
-  };
-
-  const updateWrittenScore = (studentId: number, domainName: string, value: string) => {
-    setWrittenScores(prev => ({ ...prev, [`${studentId}_${domainName}`]: value }));
   };
 
   const selectedStudents = useMemo(
@@ -894,24 +884,6 @@ export function useRecordsPage() {
           }
         }
       }
-      if (showScoring && writtenExams.length > 0) {
-        const visibleWrittenExams = domainFilter === 'all'
-          ? writtenExams
-          : writtenExams.filter(exam => exam.domain_name === domainFilter);
-        const manualWrittenItems: { student_id: number; domain_name: string; score: string }[] = [];
-        for (const exam of visibleWrittenExams) {
-          if (exam.file_id) continue;
-          for (const s of students) {
-            const key = `${s.id}_${exam.domain_name}`;
-            if (writtenScores[key] !== undefined) {
-              manualWrittenItems.push({ student_id: s.id, domain_name: exam.domain_name, score: writtenScores[key] });
-            }
-          }
-        }
-        if (manualWrittenItems.length) {
-          promises.push(recordsApi.saveWrittenScores(selectedClass.id, manualWrittenItems));
-        }
-      }
       await Promise.all(promises);
       const historyResponse = await recordsApi.getScoreHistory(selectedClass.id);
       setScoreHistories(historyResponse.data || []);
@@ -920,7 +892,6 @@ export function useRecordsPage() {
         for (const key of savedKeys) next[key] = contents[key];
         return next;
       });
-      setSavedWrittenScores(writtenScores);
       setManualScoreReasons({});
       setManualScoreEdits(new Set());
       alert('저장되었습니다.');
@@ -937,9 +908,10 @@ export function useRecordsPage() {
     const targetStudents = selectedStudents.length > 0 ? selectedStudents : students;
     if (targetStudents.length === 0) return;
 
+    const writtenSelected = isWrittenExamFilter(domainFilter);
     const enabledDomainTypes = [
-      ...(showScoring ? ['scoring'] : []),
-      ...(showComments ? ['comments'] : []),
+      ...(showScoring && !writtenSelected ? ['scoring'] : []),
+      ...(showComments && !writtenSelected ? ['comments'] : []),
     ];
     if (enabledDomainTypes.length === 0 && !showComprehensive) return;
 
@@ -957,10 +929,10 @@ export function useRecordsPage() {
       ? domainPool.map((d: any) => d.name)
       : domainPool.filter((d: any) => d.name === domainFilter).map((d: any) => d.name);
 
-    const domainLabel = domainFilter === 'all' ? '전체 영역' : domainFilter;
+    const domainLabel = domainFilter === 'all' ? '전체 영역' : writtenSelected ? '과목 종합' : domainFilter;
     const typeLabels = [
-      ...(showScoring ? ['채점'] : []),
-      ...(showComments ? ['기록'] : []),
+      ...(showScoring && !writtenSelected ? ['채점'] : []),
+      ...(showComments && !writtenSelected ? ['기록'] : []),
       ...(showComprehensive ? ['세특'] : []),
     ];
     const typeLabel = typeLabels.join(', ');
@@ -1315,10 +1287,13 @@ export function useRecordsPage() {
         __kind: 'written',
         file_id: exam.file_id,
         filename: exam.filename,
+        questions: exam.questions,
       }))
       : [];
-    const allDomains = [...fixedDomains, ...writtenDomains, ...(showComments ? customDomains : [])];
-    const visibleDomains = domainFilter === 'all' ? allDomains : allDomains.filter((d: any) => d.name === domainFilter);
+    const allDomains = [...writtenDomains, ...fixedDomains, ...(showComments ? customDomains : [])];
+    const visibleDomains = domainFilter === 'all' ? allDomains
+      : isWrittenExamFilter(domainFilter) ? writtenDomains.filter(domain => writtenExamFilter(domain.name) === domainFilter)
+      : allDomains.filter((d: any) => d.__kind !== 'written' && d.name === domainFilter);
 
     let fi = 0;
     const domainCols = new Map<string, Array<{ id: string; label: string; type: string; fi: number; itemTitle?: string }>>();
@@ -1335,10 +1310,11 @@ export function useRecordsPage() {
         if (evalList.some(e => e.item_type === 'formula'))
           cols.push({ id: 'total', label: '합계', type: 'total', fi: -1 });
       }
-      if (showScoring && isWritten) {
-        cols.push({ id: 'written', label: `점수 (${d.max_score || 0})`, type: 'written', fi: fi++ });
+      if (isWritten) {
+        d.questions.forEach((number: string, index: number) => cols.push({ id: `answer_${index}`, label: number, type: 'written_answer', fi: index }));
+        cols.push({ id: 'written', label: `점수 (${d.max_score || 0})`, type: 'written', fi: -1 });
       }
-      if (showComments) {
+      if (showComments && !isWritten) {
         if (!cols.find(c => c.id === 'artifact'))
           cols.push({ id: 'artifact', label: '산출물', type: 'artifact', fi: -1 });
         const sitems = commentsItemsMap[d.name] || [];
@@ -1348,7 +1324,7 @@ export function useRecordsPage() {
           );
         }
       }
-      domainCols.set(d.name, cols);
+      domainCols.set(recordsDomainKey(d), cols);
     }
     return { visibleDomains, domainCols, compCommentsColIdx: showComprehensive ? fi : -1 };
   }, [selectedClass, subjects, domainFilter, evalItemsMap, commentsItemsMap, writtenExams, showScoring, showComments, showComprehensive]);
@@ -1361,19 +1337,21 @@ export function useRecordsPage() {
   const compCountWidth = colWidths['_comp_count'] ?? 74;
   const compSpellWidth = colWidths['_comp_spell'] ?? 320;
   const grandTotalWidth = colWidths['_grand_total'] ?? 70;
+  const achievementWidth = colWidths['_achievement'] ?? 64;
+  const rankGradeWidth = colWidths['_rank_grade'] ?? 76;
   const tableColumnWidths = [
     cw.chk,
     cw.cls,
     cw.num,
     cw.name,
     ...tableLayout.visibleDomains.flatMap((d: any) => {
-      const cols = tableLayout.domainCols.get(d.name) || [];
+      const cols = tableLayout.domainCols.get(recordsDomainKey(d)) || [];
       return cols.map((c: any) => {
-        const wk = `${d.name}||${c.id}`;
+        const wk = `${recordsDomainKey(d)}||${c.id}`;
         return colWidths[wk] ?? getDomainColumnDefaultWidth(c.type);
       });
     }),
-    ...(showScoring ? [grandTotalWidth] : []),
+    ...(showScoring ? [grandTotalWidth, achievementWidth, rankGradeWidth] : []),
     ...(showComprehensive ? [activityWidth, compWidth, compCountWidth, compSpellWidth] : []),
   ];
   const tableTotalWidth = tableColumnWidths.reduce((sum, width) => sum + width, 0);
@@ -1386,29 +1364,60 @@ export function useRecordsPage() {
     )
     : undefined;
 
+  const gradeAnalysis = useMemo(() => {
+    const performance = selectedSubject?.fixedDomains || [];
+    const written = writtenExams.map(exam => ({ ...exam, name: exam.domain_name }));
+    const totals = new Map(students.map(student => [
+      student.id,
+      calculateGradeTotal(performance, written,
+        name => contents[`${student.id}_scoring_${name}`]?.total,
+        name => writtenScores[`${student.id}_${name}`]),
+    ]));
+    if (!selectedClass || gradeCohort?.classId !== selectedClass.id) {
+      return { totals, ranks: calculateRelativeGrades(new Map(), 0), enrollment: 0, scored: 0 };
+    }
+    const cohort = gradeCohort.data;
+    const savedPerformance = new Map(cohort.performance.map(item => [`${item.studentId}_${item.domain}`, item.score]));
+    const savedWritten = new Map(cohort.written.map(item => [`${item.studentId}_${item.domain}`, item.score]));
+    const rankedScores = new Map<number, number>();
+    let completeCount = 0;
+    for (const student of cohort.students) {
+      const result = student.classId === selectedClass.id ? totals.get(student.studentId)
+        : calculateGradeTotal(performance, written,
+          name => savedPerformance.get(`${student.studentId}_${name}`),
+          name => savedWritten.get(`${student.studentId}_${name}`));
+      if (result?.complete) completeCount++;
+      if (result?.total != null) rankedScores.set(student.studentId, result.total);
+    }
+    return {
+      totals,
+      ranks: isFiveGradeCohort(selectedClass.year, selectedClass.grade)
+        ? calculateRelativeGrades(rankedScores, cohort.students.length) : calculateRelativeGrades(new Map(), 0),
+      enrollment: cohort.students.length,
+      scored: completeCount,
+    };
+  }, [selectedClass, selectedSubject, students, contents, writtenScores, writtenExams, gradeCohort]);
+
   const domainsInFilter = useMemo(() => {
     if (!selectedSubject) return [] as any[];
     const allDomains = [
       ...(selectedSubject.fixedDomains || []),
-      ...writtenExams.map(exam => ({ name: exam.domain_name })),
       ...(selectedSubject.customDomains || []),
     ];
-    return domainFilter === 'all'
+    return domainFilter === 'all' || isWrittenExamFilter(domainFilter)
       ? allDomains
       : allDomains.filter((d: any) => d.name === domainFilter);
-  }, [selectedSubject, writtenExams, domainFilter]);
+  }, [selectedSubject, domainFilter]);
 
   const canShowScoring = useMemo(() => {
+    if (writtenExams.length > 0) return true;
     if (!selectedSubject) return false;
     const fixedDomains = selectedSubject.fixedDomains || [];
     const targetDomains = domainFilter === 'all'
       ? fixedDomains
       : fixedDomains.filter((d: any) => d.name === domainFilter);
-    const hasWritten = domainFilter === 'all'
-      ? writtenExams.length > 0
-      : writtenExams.some(exam => exam.domain_name === domainFilter);
-    return hasWritten || targetDomains.some((d: any) => hasScoringCriteria(evalItemsMap[d.name]));
-  }, [selectedSubject, writtenExams, domainFilter, evalItemsMap]);
+    return targetDomains.some((d: any) => hasScoringCriteria(evalItemsMap[d.name]));
+  }, [selectedSubject, domainFilter, evalItemsMap, writtenExams]);
 
   const canShowComments = useMemo(() => {
     return domainsInFilter.some((d: any) => (commentsItemsMap[d.name] || []).length > 0);
@@ -1422,12 +1431,12 @@ export function useRecordsPage() {
   }, [selectedClass, canShowScoring, canShowComments, showScoring, showComments, showComprehensive]);
 
   useEffect(() => {
-    if (!selectedSubject || domainFilter === 'all') return;
+    if (domainFilter === 'all') return;
     const allowedDomains = [
-      ...(selectedSubject.fixedDomains || []),
-      ...(showScoring ? writtenExams.map(exam => ({ name: exam.domain_name })) : []),
-      ...(showComments ? (selectedSubject.customDomains || []) : []),
-    ].map((d: any) => d.name);
+      ...(selectedSubject?.fixedDomains || []).map((d: any) => d.name),
+      ...(showScoring ? writtenExams.map(exam => writtenExamFilter(exam.domain_name)) : []),
+      ...(showComments ? (selectedSubject?.customDomains || []).map((d: any) => d.name) : []),
+    ];
     if (!allowedDomains.includes(domainFilter)) setDomainFilter('all');
   }, [selectedSubject, showScoring, showComments, writtenExams, domainFilter]);
 
@@ -1436,11 +1445,12 @@ export function useRecordsPage() {
     if (restoringViewPrefsRef.current) return;
     writeRecordsViewPrefs(selectedClass, {
       showScoring,
+      writtenViewKey: writtenViewKey(selectedClass.id, writtenExams),
       showComments,
       showComprehensive,
       domainFilter,
     });
-  }, [selectedClass, showScoring, showComments, showComprehensive, domainFilter]);
+  }, [selectedClass, showScoring, showComments, showComprehensive, domainFilter, writtenExams]);
 
   const recordsHeader = useRecordsHeader({
     selectedClass,
@@ -1558,11 +1568,11 @@ export function useRecordsPage() {
                   onClick: (node: RecordsTreeNode) => handleDeleteComments(node.classItem!),
                 },
                 {
-                  title: '전체 삭제',
+                  title: '지필 삭제',
                   icon: 'trash' as const,
-                  variant: 'red' as const,
-                  visible: 'always' as const,
-                  onClick: (node: RecordsTreeNode) => handleDeleteClass(node.classItem!),
+                  variant: 'green' as const,
+                  visible: item.classItem.has_written_exam ? 'always' as const : 'hidden' as const,
+                  onClick: (node: RecordsTreeNode) => handleDeleteWrittenExam(node.classItem!),
                 },
               ] : [],
             },
@@ -1576,6 +1586,7 @@ export function useRecordsPage() {
       },
     contentProps: {
       selected: !!selectedClass,
+      uploadNotice: recordsTree.collapsed && recordsUpload.uploadMsg?.type === 'error' ? recordsUpload.uploadMsg.text : undefined,
       spellcheckProgress,
       spellcheckStopping,
       onStopSpellcheck: () => {
@@ -1648,37 +1659,33 @@ export function useRecordsPage() {
 
                     {/* Domain group headers */}
                     {tableLayout.visibleDomains.map((d: any) => {
-                      const cols = tableLayout.domainCols.get(d.name) || [];
+                      const cols = tableLayout.domainCols.get(recordsDomainKey(d)) || [];
                       if (!cols.length) return null;
                       return (
-                        <th key={d.name} colSpan={cols.length}
+                        <th key={recordsDomainKey(d)} colSpan={cols.length}
                           className="px-2 py-1.5 font-semibold text-gray-700 text-center border-b border-r bg-gray-100/50 select-none">
                           <div className="flex items-center justify-center gap-1">
                             <span className="truncate">{d.name}</span>
-                            {d.__kind === 'written' && d.file_id && (
-                              <button
-                                type="button"
-                                className="inline-flex h-5 w-5 items-center justify-center rounded border border-red-200 bg-white text-red-500 hover:bg-red-50"
-                                title="지필 파일 삭제"
-                                onClick={() => handleDeleteWrittenExam(d.name)}
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                            )}
                           </div>
                         </th>
                       );
                     })}
 
                     {/* Grand total header */}
-                    {showScoring && (
-                      <th rowSpan={2} className="relative px-2 py-3 font-semibold text-gray-700 border-b border-r bg-green-50/60 text-center select-none"
-                        style={{ width: grandTotalWidth, minWidth: grandTotalWidth }}>
-                        합계
-                        <div className="records-table-column-resize-handle absolute right-0 top-0 bottom-0 cursor-col-resize bg-transparent z-10"
-                          onMouseDown={e => handleResizeStart(e, '_grand_total', 70)} />
+                    {showScoring && [
+                      { key: '_grand_total', label: '합계', width: grandTotalWidth, initial: 70, title: undefined },
+                      { key: '_achievement', label: '성취도', width: achievementWidth, initial: 64, title: '기본 고정 기준으로 산출한 성취도' },
+                      { key: '_rank_grade', label: '석차 등급', width: rankGradeWidth, initial: 76, title:
+                          `수강자 ${gradeAnalysis.enrollment}명 · 점수 완료 ${gradeAnalysis.scored}명. 미완료 점수가 있으면 표시되는 석차는 잠정값입니다.` },
+                    ].map(column => (
+                      <th key={column.key} rowSpan={2} title={column.title}
+                        className="relative whitespace-nowrap border-b border-r bg-green-50/60 px-2 py-3 text-center font-semibold text-gray-700 select-none"
+                        style={{ width: column.width, minWidth: column.width }}>
+                        {column.label}
+                        <div className="records-table-column-resize-handle absolute inset-y-0 right-0 z-10 cursor-col-resize"
+                          onMouseDown={e => handleResizeStart(e, column.key, column.initial)} />
                       </th>
-                    )}
+                    ))}
 
                     {/* Comp comments header */}
                     {showComprehensive && (
@@ -1712,9 +1719,9 @@ export function useRecordsPage() {
                   </tr>
                   <tr>
                     {tableLayout.visibleDomains.map((d: any) => {
-                      const cols = tableLayout.domainCols.get(d.name) || [];
+                      const cols = tableLayout.domainCols.get(recordsDomainKey(d)) || [];
                       return cols.map((c: any) => {
-                        const wk = `${d.name}||${c.id}`;
+                        const wk = `${recordsDomainKey(d)}||${c.id}`;
                         const defW = getDomainColumnDefaultWidth(c.type);
                         const w = colWidths[wk] ?? defW;
                         return (
@@ -1759,13 +1766,13 @@ export function useRecordsPage() {
 
                         {/* Domain cells */}
                         {tableLayout.visibleDomains.map((d: any) => {
-                          const cols = tableLayout.domainCols.get(d.name) || [];
+                          const cols = tableLayout.domainCols.get(recordsDomainKey(d)) || [];
                           const scoreData = contents[`${s.id}_scoring_${d.name}`] || {};
                           const commentsData = contents[`${s.id}_comments_${d.name}`] || {};
                           const domainLlmError = llmErrorTooltip(scoreData, commentsData);
 
                           return cols.map((c: any) => {
-                            const wk = `${d.name}||${c.id}`;
+                            const wk = `${recordsDomainKey(d)}||${c.id}`;
                             const defW = getDomainColumnDefaultWidth(c.type);
                             const w = colWidths[wk] ?? defW;
 
@@ -1851,25 +1858,14 @@ export function useRecordsPage() {
                                 </td>
                               );
                             }
-                            if (c.type === 'written') {
+                            if (c.type === 'written' || c.type === 'written_answer') {
                               const key = `${s.id}_${d.name}`;
-                              const locked = !!d.file_id;
-                              const dirty = normalizeStoredValue(writtenScores[key]) !== normalizeStoredValue(savedWrittenScores[key]);
+                              const answer = c.type === 'written_answer' ? writtenAnswers[key]?.[c.fi] : undefined;
                               return (
-                                <td key={`${d.name}_written`} className="group relative border-r align-middle p-1"
+                                <td key={`${d.name}_${c.id}`} className={`relative border-r p-1 text-center align-middle ${answer?.wrong ? 'bg-red-100 text-red-800' : ''}`}
+                                  title={answer?.wrong ? '오답' : undefined}
                                   style={{ width: w, minWidth: w }}>
-                                  {renderLlmErrorTooltip(domainLlmError)}
-                                  <input
-                                    type="text"
-                                    className={`input w-full text-sm text-center disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`}
-                                    value={writtenScores[key] ?? ''}
-                                    onChange={ev => updateWrittenScore(s.id, d.name, ev.target.value)}
-                                    disabled={locked}
-                                    data-row={rowIdx}
-                                    data-col={c.fi}
-                                    onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}
-                                    title={locked ? '지필 파일에서 가져온 점수라 파일 삭제 전까지 수정할 수 없습니다.' : undefined}
-                                  />
+                                  {c.type === 'written' ? writtenScores[key] ?? '' : answer?.value ?? ''}
                                   {renderCellResizeHandles(s.id, wk, defW)}
                                 </td>
                               );
@@ -1927,20 +1923,49 @@ export function useRecordsPage() {
 
                         {/* Grand total */}
                         {showScoring && (() => {
-                          const performanceTotal = ((selectedSubject?.fixedDomains || []) as any[])
-                            .reduce((sum: number, d: any) => {
-                              const scoreData = (contents[`${s.id}_scoring_${d.name}`] || {}) as ScoringContent;
-                              return sum + weightedScore(scoreData.total, d.max_score, d.ratio);
-                            }, 0);
-                          const writtenTotal = writtenExams
-                            .reduce((sum, exam) => sum + weightedScore(writtenScores[`${s.id}_${exam.domain_name}`], exam.max_score, exam.ratio), 0);
-                          const grandTotal = performanceTotal + writtenTotal;
+                          const result = gradeAnalysis.totals.get(s.id);
+                          const rank = gradeAnalysis.ranks.get(s.id);
+                          const tieKey = rank?.tie?.key;
+                          const override = tieKey && gradeCohort?.classId === selectedClass.id
+                            ? gradeCohort.data.overrides?.find(item => item.studentId === s.id && item.tieKey === tieKey)?.grade
+                            : undefined;
+                          const missing = '반영비율 합계가 100%이고 모든 반영 영역의 점수가 있어야 등급을 표시합니다.';
+                          const rankHint = rank ? `석차: ${rank.rank}${rank.tie ? `\n동점자: ${rank.tie.tiedStudents} (잔여: ${rank.tie.remainingSeats})` : ''}`
+                            : !isFiveGradeCohort(selectedClass.year, selectedClass.grade) ? '2022 개정 교육과정 적용 학년에만 5등급제를 표시합니다.'
+                            : result?.total == null ? '입력된 점수가 없습니다.' : '과목 수강자 정보를 불러오지 못했습니다.';
                           return (
-                            <td className="relative border-r text-center font-bold text-green-700 align-middle p-2 bg-green-50/30"
-                              style={{ width: grandTotalWidth, minWidth: grandTotalWidth }}>
-                              {formatScore(grandTotal)}
-                              {renderCellResizeHandles(s.id, '_grand_total', 70)}
-                            </td>
+                            <>
+                              <td className="relative border-r bg-green-50/30 p-2 text-center align-middle font-bold text-green-700"
+                                style={{ width: grandTotalWidth, minWidth: grandTotalWidth }}>
+                                {result?.total === 0 ? '0' : result?.total != null ? formatScore(result.total) : ''}
+                                {renderCellResizeHandles(s.id, '_grand_total', 70)}
+                              </td>
+                              <td className="relative border-r p-2 text-center align-middle"
+                                title={result?.complete ? '고정 성취율 기준(90·80·70·60점)' : missing}
+                                style={{ width: achievementWidth, minWidth: achievementWidth }}>
+                                {result?.complete ? achievementLevel(result.total) : '—'}
+                                {renderCellResizeHandles(s.id, '_achievement', 64)}
+                              </td>
+                              <td className={`group/rank relative border-r p-2 text-center align-middle ${rank?.tie?.crossesBoundary ? 'bg-yellow-200 text-amber-900' : ''}`}
+                                aria-describedby={`rank-grade-hint-${s.id}`}
+                                style={{ width: rankGradeWidth, minWidth: rankGradeWidth }}>
+                                {rank ? <RankGradeValue key={tieKey} grade={rank.grade} override={override}
+                                  onSave={tieKey ? async grade => {
+                                    await recordsApi.saveRankGrade(selectedClass.id, s.id, tieKey, grade);
+                                    setGradeCohort(current => {
+                                      if (current?.classId !== selectedClass.id) return current;
+                                      const overrides = (current.data.overrides || []).filter(item => item.studentId !== s.id);
+                                      if (grade !== null) overrides.push({ studentId: s.id, tieKey, grade });
+                                      return { ...current, data: { ...current.data, overrides } };
+                                    });
+                                  } : undefined}/> : '—'}
+                                <span id={`rank-grade-hint-${s.id}`} role="tooltip" style={rankTooltipTiming}
+                                  className="pointer-events-none invisible absolute right-0 top-full z-50 mt-1 w-max max-w-56 whitespace-pre-line rounded bg-gray-900 px-2 py-1 text-left text-xs font-normal text-white opacity-0 shadow-lg transition-opacity duration-0 group-hover/rank:visible group-hover/rank:opacity-100 group-hover/rank:delay-[var(--rank-hover-delay)]">
+                                  {rankHint}
+                                </span>
+                                {renderCellResizeHandles(s.id, '_rank_grade', 76)}
+                              </td>
+                            </>
                           );
                         })()}
 

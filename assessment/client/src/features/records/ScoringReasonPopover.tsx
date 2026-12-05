@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { RECORDS_CELL_HOVER_DELAY_MS } from './constants';
 import type { ScoreHistoryItem } from './types';
 
-const OPEN_DELAY = 400;
 const CLOSE_DELAY = 150;
 const VIEWPORT_MARGIN = 8;
 const POINTER_OFFSET = 16;
@@ -184,7 +184,7 @@ export function ScoringReasonPopover({
       trackPointer(event);
       timer.current = window.setTimeout(() => {
         if (anchorRef.current?.matches(':hover')) openPopover(pointerPosition.current);
-      }, OPEN_DELAY);
+      }, RECORDS_CELL_HOVER_DELAY_MS);
     }
   };
 

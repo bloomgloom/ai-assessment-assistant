@@ -3,8 +3,9 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { queryAll, queryOne, execute, transaction } from '../services/db';
-import { ASSESSMENT_DIR, ensureDir, resolveStoredPath, toStoredPath } from '../services/storage';
-import { parseClassFilename, parseScoringExcel, parseCommentsFilename, parseCommentsExcel, parseWrittenExamExcel } from '../services/excel';
+import { ASSESSMENT_DIR, ensureDir, moveFileToTrash, resolveStoredPath, toStoredPath } from '../services/storage';
+import { parseClassFilename, parseScoringExcel, parseCommentsFilename, parseCommentsExcel } from '../services/excel';
+import { parseAnswerSheet } from '../services/writtenExam';
 import { decodeUploadFilename } from '../services/filename';
 import {
   deleteAssignmentSnapshotForAssessmentClass,
@@ -55,7 +56,7 @@ function isCommentsFilename(filename: string): boolean {
 
 async function saveWrittenExamFile(file: Express.Multer.File) {
   const originalName = decodeUploadFilename(file.originalname);
-  const parsed = await parseWrittenExamExcel(file.path);
+  const parsed = await parseAnswerSheet(file.path);
   const { info, students } = parsed;
   if (!students.length) throw new Error('지필 평가 파일에서 학생 명단을 찾을 수 없습니다.');
 
@@ -128,38 +129,45 @@ async function saveWrittenExamFile(file: Express.Multer.File) {
     [classId]
   );
   const studentByNum = new Map(existingStudents.map(student => [student.student_num, student]));
+  const matchingStudent = (student: typeof students[number]) => {
+    const saved = studentByNum.get(info.grade * 10000 + student.studentNum);
+    return saved?.name.normalize('NFC').trim() === student.name ? saved : undefined;
+  };
+  if (!students.some(matchingStudent)) {
+    throw new Error('정오표의 반·번호와 이름이 강의실 학생 명단과 일치하지 않습니다.');
+  }
   const missing: string[] = [];
 
+  let previousPath = '';
   await transaction(async () => {
     const previous = await queryOne<{ id: number; filepath: string }>(
       'SELECT id, filepath FROM written_exam_files WHERE class_id=? AND domain_name=?',
       [classId, domain.name]
     );
-    if (previous?.filepath) {
-      try { fs.unlinkSync(resolveStoredPath(previous.filepath)); } catch { /* ignore */ }
-    }
+    previousPath = previous?.filepath || '';
     await execute('DELETE FROM written_exam_files WHERE class_id=? AND domain_name=?', [classId, domain.name]);
     const fileRow = await execute(
-      `INSERT INTO written_exam_files(class_id, domain_name, exam_name, filename, filepath, max_score)
-       VALUES(?,?,?,?,?,?)`,
-      [classId, domain.name, info.examName, originalName, toStoredPath(file.path), info.maxScore || domain.max_score || 0]
+      `INSERT INTO written_exam_files(class_id, domain_name, exam_name, filename, filepath, max_score, source_kind, questions)
+       VALUES(?,?,?,?,?,?,'answer-sheet',?)`,
+      [classId, domain.name, info.examName, originalName, toStoredPath(file.path), info.maxScore || domain.max_score || 0, JSON.stringify(parsed.questions)]
     );
     const fileId = Number(fileRow.lastInsertRowid);
     await execute('DELETE FROM written_exam_scores WHERE class_id=? AND domain_name=?', [classId, domain.name]);
     for (const s of students) {
       const fullNum = info.grade * 10000 + s.studentNum;
-      const student = studentByNum.get(fullNum) || existingStudents.find(item => item.name === s.name);
+      const student = matchingStudent(s);
       if (!student) {
         missing.push(`${s.name}(${fullNum})`);
         continue;
       }
       await execute(
-        `INSERT INTO written_exam_scores(class_id, student_id, domain_name, score, source_file_id, updated_at)
-         VALUES(?,?,?,?,?,datetime('now'))`,
-        [classId, student.id, domain.name, s.score, fileId]
+        `INSERT INTO written_exam_scores(class_id, student_id, domain_name, score, answers, source_file_id, updated_at)
+         VALUES(?,?,?,?,?,?,datetime('now'))`,
+        [classId, student.id, domain.name, s.score, JSON.stringify(s.answers), fileId]
       );
     }
   });
+  if (previousPath) try { moveFileToTrash(previousPath, 'replaced-answer-sheets'); } catch { /* new upload is stored */ }
 
   return {
     classId,
@@ -175,7 +183,8 @@ router.get('/', async (_req: Request, res: Response) => {
   const classes = await queryAll<{
     id: number; year: number; semester: number; grade: number;
     subject: string; room: string; filename: string; created_at: string;
-  }>('SELECT * FROM classes ORDER BY year ASC, semester, grade, subject, room');
+  }>(`SELECT classes.*, EXISTS(SELECT 1 FROM written_exam_files WHERE class_id=classes.id) AS has_written_exam
+     FROM classes ORDER BY year ASC, semester, grade, subject, room`);
   res.json(classes);
 });
 
@@ -724,28 +733,21 @@ router.delete('/:id/comments', async (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-// ── 지필 평가 파일 삭제: 해당 지필 칼럼은 수동 입력 가능 상태로 전환 ───────
-router.delete('/:id/written-exams/:domainName', async (req: Request, res: Response) => {
+// ── 강의실 지필 자료 삭제 ──────────────────────────────────────────────────
+router.delete('/:id/written-exams', async (req: Request, res: Response) => {
   const classId = Number(req.params.id);
-  const domainName = decodeURIComponent(req.params.domainName);
-  const file = await queryOne<{ id: number; filepath: string }>(
-    'SELECT id, filepath FROM written_exam_files WHERE class_id=? AND domain_name=?',
-    [classId, domainName]
-  );
-  if (!file) return res.status(404).json({ error: '지필 평가 원본 파일을 찾을 수 없습니다.' });
-  if (file.filepath) {
-    try { fs.unlinkSync(resolveStoredPath(file.filepath)); } catch { /* ignore */ }
+  try {
+    const files = await transaction(async () => {
+      const rows = await queryAll<{ filepath: string }>('SELECT filepath FROM written_exam_files WHERE class_id=?', [classId]);
+      await execute('DELETE FROM written_exam_scores WHERE class_id=?', [classId]);
+      await execute('DELETE FROM written_exam_files WHERE class_id=?', [classId]);
+      return rows;
+    });
+    for (const file of files) try { moveFileToTrash(file.filepath, 'deleted-answer-sheets'); } catch { /* retain files if trash is unavailable */ }
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : '지필 자료 삭제에 실패했습니다.' });
   }
-  await transaction(async () => {
-    await execute('DELETE FROM written_exam_files WHERE id=?', [file.id]);
-    await execute(
-      `UPDATE written_exam_scores
-       SET source_file_id=NULL, updated_at=datetime('now')
-       WHERE class_id=? AND domain_name=?`,
-      [classId, domainName]
-    );
-  });
-  res.json({ ok: true });
 });
 
 // ── 수업 삭제 ─────────────────────────────────────────────────────────────

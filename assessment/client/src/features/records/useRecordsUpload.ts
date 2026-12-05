@@ -9,7 +9,7 @@ interface UseRecordsUploadOptions {
   setStudents: (students: Student[]) => void;
   setContents: (contents: Record<string, any>) => void;
   setSavedContents: (contents: Record<string, any>) => void;
-  onSelectClass: (classItem: ClassItem) => Promise<void>;
+  onSelectClass: (classItem: ClassItem, options?: { focusWritten?: string }) => Promise<void>;
 }
 
 export function useRecordsUpload({
@@ -36,6 +36,7 @@ export function useRecordsUpload({
     let hasError = false;
     let hasWarn = false;
 
+    let firstWritten: { classId: number; domainName: string } | null = null;
     try {
       for (const file of files) {
         const normalizedName = file.name.normalize('NFC');
@@ -48,13 +49,14 @@ export function useRecordsUpload({
               ? await classesApi.uploadScoring(file)
               : await classesApi.uploadWrittenExam(file);
           const d = res.data;
+          if (!isComments && !isScoring && firstWritten === null) firstWritten = { classId: d.classId, domainName: d.domainName };
           const warnings: string[] = [];
           if (d.domainMismatch) warnings.push(`영역 불일치: ${d.domainMismatch}`);
           if (d.studentMismatch?.length) warnings.push(`학생 명단 불일치: ${d.studentMismatch.join(', ')}`);
           if (d.missingStudents?.length) warnings.push(`학생 명단 불일치: ${d.missingStudents.join(', ')}`);
           if (warnings.length) hasWarn = true;
           messages.push(
-            `[완료] ${isComments ? '세특' : isScoring ? '채점' : '지필'} - ${normalizedName}` +
+            `[완료] ${isComments ? '세특' : isScoring ? '채점' : '지필 정오표'} - ${normalizedName}` +
             (warnings.length ? `\n  ${warnings.join('\n  ')}` : '')
           );
         } catch (err: any) {
@@ -63,17 +65,24 @@ export function useRecordsUpload({
         }
       }
 
-      const refreshed = (await classesApi.getAll()).data as ClassItem[];
-      setClasses(refreshed);
-      if (selectedClass) {
-        const refreshedSelected = refreshed.find(c => c.id === selectedClass.id);
-        if (refreshedSelected) await onSelectClass(refreshedSelected);
-        else {
-          setSelectedClass(null);
-          setStudents([]);
-          setContents({});
-          setSavedContents({});
+      try {
+        const refreshed = (await classesApi.getAll()).data as ClassItem[];
+        setClasses(refreshed);
+        const importedClass = firstWritten && refreshed.find(c => c.id === firstWritten?.classId);
+        if (importedClass && firstWritten) await onSelectClass(importedClass, { focusWritten: firstWritten.domainName });
+        else if (selectedClass) {
+          const refreshedSelected = refreshed.find(c => c.id === selectedClass.id);
+          if (refreshedSelected) await onSelectClass(refreshedSelected);
+          else {
+            setSelectedClass(null);
+            setStudents([]);
+            setContents({});
+            setSavedContents({});
+          }
         }
+      } catch (error: any) {
+        hasError = true;
+        messages.push(`[강의실 새로고침 실패] ${error?.response?.data?.error || String(error)}`);
       }
 
       setUploadMsg({

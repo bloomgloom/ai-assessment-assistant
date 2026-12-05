@@ -3,6 +3,7 @@ import { Download, Save, Trash2, Upload } from 'lucide-react';
 import { PageHeaderAction } from '../../components/common/PageHeaderActions';
 import { ExecutionModeMenu, HeaderFilterSelect, HeaderImportMenu, HeaderViewToggleGroup } from '../../components/common/HeaderViewControls';
 import { ClassItem } from './types';
+import { isWrittenExamFilter, writtenExamFilter } from './constants';
 
 interface UseRecordsHeaderOptions {
   selectedClass: ClassItem | null;
@@ -83,9 +84,11 @@ export function useRecordsHeader({
   aiEnabled,
   claudeBatchAvailable,
 }: UseRecordsHeaderOptions) {
+  const writtenSelected = isWrittenExamFilter(domainFilter);
   const showDomainControls = showScoring || showComments;
+  const showEditableRecords = showComprehensive || (!writtenSelected && (showScoring || showComments));
   const invalidComprehensiveMix = showComprehensive && (showScoring || showComments);
-  const showGenerationActions = (showScoring !== showComments || showComprehensive) && !invalidComprehensiveMix;
+  const showGenerationActions = !writtenSelected && (showScoring !== showComments || showComprehensive) && !invalidComprehensiveMix;
   const showSpellcheckAction = showComprehensive && !showScoring && !showComments;
   const generationLabel = showScoring ? '채점' : '작성';
   const toggleView = (target: 'scoring' | 'comments' | 'comprehensive') => {
@@ -93,7 +96,10 @@ export function useRecordsHeader({
     const nextComments = target === 'comments' ? !showComments : showComments;
     const nextComprehensive = target === 'comprehensive' ? !showComprehensive : showComprehensive;
     if (!nextScoring && !nextComments && !nextComprehensive) return;
-    if (target === 'scoring') setShowScoring(nextScoring);
+    if (target === 'scoring') {
+      if (!nextScoring && writtenSelected) setDomainFilter('all');
+      setShowScoring(nextScoring);
+    }
     if (target === 'comments') setShowComments(nextComments);
     if (target === 'comprehensive') setShowComprehensive(nextComprehensive);
   };
@@ -111,18 +117,17 @@ export function useRecordsHeader({
 
       {showDomainControls && (
         <HeaderFilterSelect
+          aria-label="평가 영역 선택"
           value={domainFilter}
           onChange={(e) => setDomainFilter(e.target.value)}
         >
           <option value="all">전체 영역 보기</option>
-          {selectedSubject?.fixedDomains.map((d: any) => (
-            <option key={d.name} value={d.name}>{d.name}</option>
-          ))}
-          {showScoring && writtenExams.map((d) => (
-            <option key={`written-${d.domain_name}`} value={d.domain_name}>{d.domain_name} (지필)</option>
+          {showScoring && writtenExams.map(exam => <option key={writtenExamFilter(exam.domain_name)} value={writtenExamFilter(exam.domain_name)}>{exam.domain_name}(지필)</option>)}
+          {(showScoring || showComments) && selectedSubject?.fixedDomains.map((d: any) => (
+            <option key={d.name} value={d.name}>{d.name}(수행)</option>
           ))}
           {showComments && selectedSubject?.customDomains.map((d: any) => (
-            <option key={d.name} value={d.name}>{d.name} (기록)</option>
+            <option key={d.name} value={d.name}>{d.name}(기록)</option>
           ))}
         </HeaderFilterSelect>
       )}
@@ -171,7 +176,7 @@ export function useRecordsHeader({
 
   const actions: PageHeaderAction[] = [
     ...(!selectedClass ? [restoreAction] : [
-    ...(showDomainControls && domainFilter !== 'all' ? [{
+    ...((showScoring || showComments) && domainFilter !== 'all' && !writtenSelected ? [{
       key: 'bulk-artifact-upload',
       type: 'custom' as const,
       render: () => <HeaderImportMenu loading={uploadingZip} disabled={uploadingZip} onZip={handleBulkZipUpload} onFolder={handleBulkFolderUpload}/>,
@@ -208,7 +213,7 @@ export function useRecordsHeader({
       onClick: handleOpenClaudeBatchResults,
       title: 'Claude 배치 결과 확인',
     }] : []),
-    {
+    ...(showEditableRecords ? [{
       key: 'save',
       variant: 'primary' as const,
       label: saving ? '저장 중...' : '저장',
@@ -217,8 +222,8 @@ export function useRecordsHeader({
       disabled: saving,
       title: '저장',
       ariaLabel: '저장',
-    },
-    {
+    }] : []),
+    ...(showEditableRecords ? [{
       key: 'delete',
       variant: 'danger' as const,
       icon: <Trash2 size={14} />,
@@ -227,8 +232,8 @@ export function useRecordsHeader({
       loading: deleting,
       title: '선택한 행의 내용 삭제',
       ariaLabel: '선택한 행의 내용 삭제',
-    },
-    ...((showScoring && !showComments && !showComprehensive) || (!showScoring && !showComments && showComprehensive) ? [{
+    }] : []),
+    ...(!writtenSelected && ((showScoring && !showComments && !showComprehensive) || (!showScoring && !showComments && showComprehensive)) ? [{
       key: 'export-current',
       variant: 'success' as const,
       icon: <Download size={14} />,

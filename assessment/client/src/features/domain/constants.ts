@@ -5,7 +5,7 @@ export const SUBJECT_COMPREHENSIVE_DOMAIN = '__SUBJECT_COMPREHENSIVE__';
 export const DOMAIN_SOURCE_TYPE = 'domains';
 
 export type DomainTab = 'standards' | 'scoring' | 'records' | 'comments' | 'assignment' | 'ratio'
-  | 'lesson-plans' | 'activity-records' | 'activity-summary';
+  | 'lesson-plans' | 'activity-records' | 'activity-summary' | 'written-items' | 'written-paper';
 
 export const DOMAIN_TREE_KEY_PREFIXES = {
   year: 'dy',

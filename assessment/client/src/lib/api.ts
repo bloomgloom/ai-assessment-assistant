@@ -206,8 +206,9 @@ export const recordsApi = {
     return api.post('/records/import-full', form);
   },
   getWrittenExams: (classId: number) => api.get(`/records/classes/${classId}/written-exams`, { params: { t: Date.now() } }),
-  saveWrittenScores: (classId: number, items: { student_id: number; domain_name: string; score: string }[]) =>
-    api.put(`/records/classes/${classId}/written-scores`, { items }),
+  getGradeCohort: (classId: number) => api.get(`/records/classes/${classId}/grade-cohort`),
+  saveRankGrade: (classId: number, studentId: number, tieKey: string, grade: number | null) =>
+    api.put(`/records/classes/${classId}/students/${studentId}/rank-grade`, { tieKey, grade }),
   deleteStudentContent: (data: {
     classId: number;
     studentIds?: number[];
@@ -303,7 +304,7 @@ export const classesApi = {
   delete: (id: number) => api.delete(`/classes/${id}`),
   deleteScoring: (id: number) => api.delete(`/classes/${id}/scoring`),
   deleteComments: (id: number) => api.delete(`/classes/${id}/comments`),
-  deleteWrittenExam: (id: number, domainName: string) => api.delete(`/classes/${id}/written-exams/${encodeURIComponent(domainName)}`),
+  deleteWrittenExams: (id: number) => api.delete(`/classes/${id}/written-exams`),
   syncSession: (classId: number, sessionId: number) =>
     api.post(`/classes/${classId}/sync-session/${sessionId}`),
 };
