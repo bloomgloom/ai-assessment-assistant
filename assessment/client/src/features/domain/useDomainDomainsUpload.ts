@@ -5,12 +5,12 @@ import { DOMAIN_UPLOAD_TEXT } from './constants';
 
 interface UseDomainDomainsUploadOptions {
   inputRef: RefObject<HTMLInputElement>;
-  reloadSubjects: () => Promise<void>;
+  onUploaded: (target: { year: number; semester: number; grade: number; subject: string }) => Promise<void>;
 }
 
 export function useDomainDomainsUpload({
   inputRef,
-  reloadSubjects,
+  onUploaded,
 }: UseDomainDomainsUploadOptions) {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +26,7 @@ export function useDomainDomainsUpload({
     onSuccess: async (res) => {
       const data = res.data;
       setMessage(DOMAIN_UPLOAD_TEXT.successMessage(data));
-      await reloadSubjects();
+      await onUploaded(data);
     },
     onError: setError,
   });

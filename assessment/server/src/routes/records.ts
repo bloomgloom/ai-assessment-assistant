@@ -7,7 +7,7 @@ import { queryAll, queryOne, execute, transaction } from '../services/db';
 import { TEMP_DIR, ensureDir, resolveStoredPath } from '../services/storage';
 import { fitWorksheetColumns, parseScoringExcel, parseStudentExcel, exportToExcel, writeScoringToExcel, writeCommentsToExcel } from '../services/excel';
 import { decodeUploadFilename } from '../services/filename';
-import { roomNumber, treeBackupFilename } from '../services/backupFilename';
+import { treeBackupFilename } from '../services/backupFilename';
 import { randomUUID } from 'crypto';
 
 const UPLOAD_DIR = path.join(TEMP_DIR, 'records-import');
@@ -488,8 +488,8 @@ router.get('/export-full/:classId', async (req: Request, res: Response) => {
     semester: cls.semester,
     grade: cls.grade,
     subject: cls.subject,
-    scope: roomNumber(cls.room),
-    kind: '채점기록',
+    scope: cls.room,
+    menu: '채점기록관리',
   });
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);

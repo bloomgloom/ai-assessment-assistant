@@ -4,6 +4,7 @@ interface ResizableTableOptions {
   storageKey: string;
   defaultRowHeight: number;
   minRowHeight?: number;
+  rowHeightOffset?: number;
   getMinColumnWidth?: (key: string) => number;
 }
 
@@ -38,6 +39,7 @@ export function useResizableTable<RowKey extends string | number>({
   storageKey,
   defaultRowHeight,
   minRowHeight = defaultRowHeight,
+  rowHeightOffset,
   getMinColumnWidth = key => key.startsWith('_') ? 24 : 30,
 }: ResizableTableOptions) {
   const tableRef = useRef<HTMLTableElement>(null);
@@ -64,7 +66,7 @@ export function useResizableTable<RowKey extends string | number>({
     event.stopPropagation();
     finishResize.current?.();
     const start = event[axis];
-    let size = initialSize;
+    let size: number | undefined;
     const onMove = (moveEvent: MouseEvent) => {
       size = Math.max(minimumSize, initialSize + moveEvent[axis] - start);
       target.update(key, size);
@@ -74,7 +76,7 @@ export function useResizableTable<RowKey extends string | number>({
       document.removeEventListener('mouseup', finish);
       window.removeEventListener('blur', finish);
       finishResize.current = null;
-      if (size !== initialSize) target.save(key, size);
+      if (size !== undefined && size !== (target.sizes[key] ?? initialSize)) target.save(key, size);
     };
     finishResize.current = finish;
     document.addEventListener('mousemove', onMove);
@@ -117,7 +119,15 @@ export function useResizableTable<RowKey extends string | number>({
   const renderRowResizeHandle = (key: RowKey) => (
     <div
       className="records-table-row-resize-handle absolute inset-x-0 bottom-0 z-10 cursor-row-resize bg-transparent"
-      onMouseDown={event => handleRowResizeStart(event, key)}
+      onMouseDown={event => {
+        const row = event.currentTarget.closest('tr');
+        if (rowHeightOffset === undefined || !row) {
+          handleRowResizeStart(event, key);
+          return;
+        }
+        const visibleHeight = row.getBoundingClientRect().height - rowHeightOffset;
+        startResize(event, 'clientY', String(key), visibleHeight, minRowHeight, rows);
+      }}
       onDoubleClick={event => handleRowAutoFit(event, key)}
     />
   );

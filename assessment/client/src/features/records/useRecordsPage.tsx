@@ -11,7 +11,7 @@ import { useAiEnabled } from '../../hooks/useAiEnabled';
 import { useRecordsTree } from './useRecordsTree';
 import { useRecordsUpload } from './useRecordsUpload';
 import { saveBlob } from '../../lib/desktopFiles';
-import { downloadFilename, roomNumber, treeBackupFilename } from '../../lib/backupFilename';
+import { downloadFilename, treeBackupFilename } from '../../lib/backupFilename';
 import { diffChars, type Change } from 'diff';
 import { StableTextarea } from '../../components/common/StableTextarea';
 import { BulkImportResultDialog } from '../../components/common/BulkImportResultDialog';
@@ -27,6 +27,7 @@ import { RankGradeValue } from './RankGradeValue';
 const ArtifactViewer = lazy(() => import('../../components/ArtifactViewer'));
 
 const RECORD_TEXTAREA_MIN_HEIGHT = 80;
+const RECORD_ROW_CELL_PADDING = 8;
 const rankTooltipTiming = { '--rank-hover-delay': `${RECORDS_CELL_HOVER_DELAY_MS}ms` } as CSSProperties;
 
 function getDomainColumnDefaultWidth(type: string) {
@@ -201,11 +202,16 @@ export function useRecordsPage() {
   const {
     tableRef,
     columnWidths: colWidths,
-    rowHeights: rowTextareaHeights,
+    rowHeights,
     handleColumnResizeStart: handleResizeStart,
     renderCellResizeHandles,
     handleKeyNavigation: handleKeyNav,
-  } = useResizableTable<number>({ storageKey: 'records', defaultRowHeight: RECORD_TEXTAREA_MIN_HEIGHT });
+  } = useResizableTable<number>({
+    storageKey: 'records',
+    defaultRowHeight: RECORD_TEXTAREA_MIN_HEIGHT,
+    minRowHeight: 1,
+    rowHeightOffset: RECORD_ROW_CELL_PADDING,
+  });
   const aiBatchJob = useAiBatchStore(state => state.currentJob);
   const claudeBatchJobs = useAiBatchStore(state => state.claudeBatchJobs);
   const aiBatchUpdates = useAiBatchStore(state => state.updates);
@@ -1228,8 +1234,8 @@ export function useRecordsPage() {
           r.headers['content-disposition'] || '',
           treeBackupFilename({
             ...selectedClass,
-            scope: roomNumber(selectedClass.room),
-            kind: '채점기록',
+            scope: selectedClass.room,
+            menu: '채점기록관리',
           })
         ),
         r.data
@@ -1757,8 +1763,9 @@ export function useRecordsPage() {
                     const showSpellcheckHighlight = focusedSpellcheckId !== s.id && !!spellcheckText;
                     const classNum = Math.floor((s.student_num % 10000) / 100);
                     const stuNum = s.student_num % 100;
-                    const rowTextareaHeight = rowTextareaHeights[s.id];
-                    const rowTableHeight = rowTextareaHeight ? rowTextareaHeight + 10 : undefined;
+                    const savedRowHeight = rowHeights[s.id];
+                    const rowTableHeight = savedRowHeight === undefined ? undefined : savedRowHeight + RECORD_ROW_CELL_PADDING;
+                    const rowTextareaHeight = Math.max(RECORD_TEXTAREA_MIN_HEIGHT, savedRowHeight ?? 0);
 
                     return (
                       <tr key={s.id} className="records-table-row" style={{ height: rowTableHeight }}>
@@ -1877,7 +1884,7 @@ export function useRecordsPage() {
                               const contentKey = `${s.id}_comments_${d.name}`;
                               const dirty = isContentFieldDirty(contentKey, 'text');
                               return (
-                                <td key={`${d.name}_comments`} className="records-table-fill-cell group relative border-r align-top p-1"
+                                <td key={`${d.name}_comments`} className="group relative border-r align-top p-1"
                                   style={{ width: w, minWidth: w }}>
                                   {renderLlmErrorTooltip(domainLlmError)}
                                   <StableTextarea className={`textarea w-full text-sm disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
@@ -1902,7 +1909,7 @@ export function useRecordsPage() {
                               const contentKey = `${s.id}_comments_${d.name}`;
                               const dirty = isContentFieldDirty(contentKey, c.itemTitle!);
                               return (
-                                <td key={`${d.name}_${c.id}`} className="records-table-fill-cell group relative border-r align-top p-1"
+                                <td key={`${d.name}_${c.id}`} className="group relative border-r align-top p-1"
                                   style={{ width: w, minWidth: w }}>
                                   {renderLlmErrorTooltip(domainLlmError)}
                                   <StableTextarea className={`textarea w-full text-sm disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
@@ -1972,12 +1979,14 @@ export function useRecordsPage() {
                         {/* Comp comments */}
                         {showComprehensive && (
                           <>
-                            <td className="group relative align-top p-2 border-r bg-amber-50/20 whitespace-pre-wrap text-sm text-gray-700"
+                            <td className="group relative align-top p-1 border-r bg-amber-50/20 text-sm text-gray-700"
                               style={{ width: activityWidth, minWidth: activityWidth }}>
-                              {activitySummaries[s.id] || ''}
+                              <div className="absolute inset-1 overflow-auto whitespace-pre-wrap rounded p-1">
+                                {activitySummaries[s.id] || ''}
+                              </div>
                               {renderCellResizeHandles(s.id, '_activity', 280)}
                             </td>
-                            <td className="records-table-fill-cell group relative align-top p-1 border-r"
+                            <td className="group relative align-top p-1 border-r"
                               style={{ width: compWidth, minWidth: compWidth }}>
                               {renderLlmErrorTooltip(compLlmError)}
                               <StableTextarea className={`textarea w-full text-sm bg-blue-50/20 border-blue-100 disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(isContentFieldDirty(`${s.id}_comments_${SUBJECT_COMPREHENSIVE_DOMAIN}`, 'text'))}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
@@ -2009,10 +2018,10 @@ export function useRecordsPage() {
                               </button>
                               {renderCellResizeHandles(s.id, '_comp_count', 74)}
                             </td>
-                            <td className="records-table-fill-cell group relative align-top p-1"
+                            <td className="group relative align-top p-1"
                               style={{ width: compSpellWidth, minWidth: compSpellWidth }}>
                               {renderLlmErrorTooltip(compLlmError)}
-                              <div className={`records-table-fill-content relative rounded-md ${spellcheckLocked ? 'bg-blue-50' : 'bg-blue-50/20'}`}>
+                              <div className={`relative rounded-md ${spellcheckLocked ? 'bg-blue-50' : 'bg-blue-50/20'}`}>
                                 {showSpellcheckHighlight && (
                                   <div
                                     ref={element => {

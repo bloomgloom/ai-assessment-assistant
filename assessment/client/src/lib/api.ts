@@ -27,7 +27,7 @@ export const settingsApi = {
 // Criteria (Domain Based)
 export const criteriaApi = {
   getSets: () => api.get('/criteria/sets', { params: { t: Date.now() } }), // legacy
-  getSubjects: (type?: 'standards' | 'domains') => api.get('/criteria/subjects', { params: { type, t: Date.now() } }),
+  getSubjects: (includeStandards = false) => api.get('/criteria/subjects', { params: { includeStandards, t: Date.now() } }),
   getDomainSubjects: () => api.get('/criteria/domain-subjects', { params: { t: Date.now() } }),
   getStandardSubjects: () => api.get('/criteria/standard-subjects', { params: { t: Date.now() } }),
   getDomains: (year: number, semester: number, grade: number, subject: string) =>
@@ -82,14 +82,9 @@ export const criteriaApi = {
     api.delete(`/criteria/${kind}/source-file`, { params: { year, semester, grade, subject } }),
   getStandards: (year: number, semester: number, grade: number, subject: string) =>
     api.get('/criteria/standards', { params: { year, semester, grade, subject, t: Date.now() } }),
-  uploadStandards: (file: File, overwrite?: boolean) => {
-    const form = new FormData();
-    form.append('file', file);
-    return api.post(`/criteria/standards/upload${overwrite ? '?overwrite=true' : ''}`, form);
-  },
-  exportStandardsConfig: (year: number, semester: number, grade: number, subject: string, domainName: string) =>
+  exportStandardsConfig: (year: number, semester: number, grade: number, subject: string) =>
     api.get('/criteria/standards-config/export', {
-      params: { year, semester, grade, subject, domainName },
+      params: { year, semester, grade, subject },
       responseType: 'blob',
     }),
   importStandardsConfig: (file: File) => {
@@ -105,13 +100,6 @@ export const criteriaApi = {
     credit?: number;
     domainName: string;
   }) => api.post('/criteria/standards/manual-domain', data),
-  seedStandardsFromCurriculum: (data: {
-    year: number;
-    semester: number;
-    grade: number;
-    subject: string;
-    credit?: number;
-  }) => api.post('/criteria/standards/from-curriculum', data),
   createStandardsAnchor: (year: number, semester: number, grade: number, subject: string) =>
     api.post('/criteria/standards/anchor', { year, semester, grade, subject }),
   createDomainsAnchor: (year: number, semester: number, grade: number, subject: string) =>
@@ -340,7 +328,8 @@ export const lessonPlansApi = {
   deleteSource: (scope: AcademicSubjectScope) => api.delete('/lesson-plans/source-file', { params: scope }),
   exportPlan: (scope: AcademicSubjectScope) => api.get('/lesson-plans/export/plan', { params: scope, responseType: 'blob' }),
   exportJournal: (scope: AcademicSubjectScope) => api.get('/lesson-plans/export/journal', { params: scope, responseType: 'blob' }),
-  exportBackup: (scope: AcademicSubjectScope) => api.get('/lesson-plans/backup/export', { params: scope, responseType: 'blob' }),
+  exportBackup: (scope: AcademicSubjectScope, room?: string) =>
+    api.get('/lesson-plans/backup/export', { params: { ...scope, room }, responseType: 'blob' }),
   importBackup: (scope: AcademicSubjectScope, file: File) => {
     const form = new FormData();
     form.append('file', file);

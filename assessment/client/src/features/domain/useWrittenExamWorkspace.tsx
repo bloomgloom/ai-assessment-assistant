@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Save, Upload } from 'lucide-react';
 import api, { criteriaApi } from '../../lib/api';
 import { downloadUrl, saveBlob } from '../../lib/desktopFiles';
+import { downloadFilename, treeBackupFilename } from '../../lib/backupFilename';
 import { PageHeaderAction } from '../../components/common/PageHeaderActions';
 import { SubjectItem } from './types';
 import { DomainTab } from './constants';
@@ -190,7 +191,10 @@ export function useWrittenExamWorkspace(
           receive((await api.get<ExamState>(endpoint())).data);
         }
         const result = await api.get(endpoint('/backup'), { responseType: 'blob' });
-        await saveBlob(`${subject?.subject}_${domain}_지필자료.zip`, result.data);
+        const fallback = subject
+          ? treeBackupFilename({ ...subject, scope: domain ?? undefined, menu: '평가영역관리', extension: 'zip' })
+          : '평가영역관리.zip';
+        await saveBlob(downloadFilename(result.headers['content-disposition'] || '', fallback), result.data);
       }, false),
     },
   ];

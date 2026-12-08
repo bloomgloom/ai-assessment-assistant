@@ -50,8 +50,7 @@ storage/data/assessment.db
 storage/
   data/
   uploads/
-    achievement-standards/
-    evaluation-domains/{domain-sources,lesson-plans,assignment-resources}/
+    evaluation-domains/{achievement-standards,domain-sources,lesson-plans,assignment-resources}/
     activity-records/artifacts/
     assessment/records/{performance,comments,written-exams}/
     assessment/artifacts/

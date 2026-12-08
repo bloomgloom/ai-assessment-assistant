@@ -16,13 +16,15 @@ import unicodedata
 from uuid import uuid4
 
 
+STANDARDS_DIRECTORY = "uploads/evaluation-domains/achievement-standards"
 DIRECTORIES = {
     "scoring": "uploads/assessment/records/performance",
     "records": "uploads/assessment/records/comments",
     "written-exams": "uploads/assessment/records/written-exams",
     "artifacts": "uploads/assessment/artifacts",
     "submissions": "uploads/assessment/artifacts",
-    "criteria": "uploads/achievement-standards",
+    "criteria": STANDARDS_DIRECTORY,
+    "achievement-standards": STANDARDS_DIRECTORY,
     "domain": "uploads/evaluation-domains/domain-sources",
     "lesson-plans": "uploads/evaluation-domains/lesson-plans",
     "activity": "uploads/activity-records/artifacts",
@@ -139,9 +141,9 @@ def schema(name):
     return "main" if name == "assessment" else name
 
 
-def mapped_path(relative):
+def mapped_path(relative, directory_map=DIRECTORIES):
     parts = relative.parts
-    if len(parts) < 2 or parts[0] != "uploads" or parts[1] not in DIRECTORIES:
+    if len(parts) < 2 or parts[0] != "uploads" or parts[1] not in directory_map:
         return None
     kind, *tail = parts[1:]
     if kind in ("artifacts", "submissions") and len(tail) == 7:
@@ -150,17 +152,17 @@ def mapped_path(relative):
             value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", value)
             value = re.sub(r"\s+", " ", value).strip()
             tail[i] = "_" if value in ("", ".", "..") else value
-    return Path(DIRECTORIES[kind], *tail)
+    return Path(directory_map[kind], *tail)
 
 
 def path_key(path):
     return unicodedata.normalize("NFC", path.as_posix()).casefold()
 
 
-def collect_files(root):
+def collect_files(root, directory_map=DIRECTORIES):
     files, names, destinations = {}, {}, set()
     old_dirs = []
-    for name in DIRECTORIES:
+    for name in directory_map:
         old = storage_file(root, f"uploads/{name}")
         if not old.exists():
             continue
@@ -174,12 +176,12 @@ def collect_files(root):
                 continue
             if not source.is_file():
                 raise ValueError("Migration only supports regular files.")
-            target = mapped_path(relative)
+            target = mapped_path(relative, directory_map)
             if path_key(relative) in names:
                 raise ValueError("Two source files differ only in case or Unicode normalization.")
             while path_key(target) in destinations or storage_file(root, target).exists():
                 if name not in ("artifacts", "submissions"):
-                    raise ValueError(f"A destination in {DIRECTORIES[name]} is already occupied.")
+                    raise ValueError(f"A destination in {directory_map[name]} is already occupied.")
                 # Preserve both files and let each database row point to its own path.
                 basename = target.name
                 while len(basename.encode("utf-8")) > 200:
@@ -317,7 +319,8 @@ def collect_category_repairs(root, db):
 def update_rows(db, updates, reverse=False):
     for name, table, column, key, before, after in updates:
         qualified = f"{schema(name)}.{table}"
-        if name not in COLUMNS or column not in COLUMNS[name].get(table, ()):
+        standards_column = name == "assessment" and table == "achievement_standards" and column in ("sort_order", "source_filename")
+        if not standards_column and (name not in COLUMNS or column not in COLUMNS[name].get(table, ())):
             raise ValueError("Unexpected database column in the journal.")
         if reverse:
             before, after = after, before
@@ -415,6 +418,39 @@ def apply_migration(root, backup, journal):
         raise
 
 
+def collect_standards_migration(root):
+    old = Path("uploads/achievement-standards")
+    inventory, names, directories = collect_files(root, {old.name: STANDARDS_DIRECTORY})
+    updates = []
+    with database(root, "ro", ["assessment"]) as db:
+        for key, before, after in db.execute("""
+            SELECT id, sort_order, position FROM (
+                SELECT id, sort_order, ROW_NUMBER() OVER (
+                    PARTITION BY year, semester, grade, subject ORDER BY code, level, id
+                ) - 1 AS position
+                FROM achievement_standards
+                WHERE code != '' OR content != ''
+            ) WHERE sort_order != position
+        """):
+            updates.append(["assessment", "achievement_standards", "sort_order", key, before, after])
+        for key, before in db.execute("SELECT id, source_filename FROM achievement_standards WHERE source_filename != ''"):
+            reference = Path(before)
+            if reference.is_absolute():
+                if not reference.is_relative_to(root):
+                    continue
+                relative = reference.relative_to(root)
+            else:
+                relative = reference
+            if not relative.is_relative_to(old):
+                continue
+            item = inventory.get(names.get(path_key(relative)))
+            if item is None:
+                raise ValueError("A standards source path points to a missing file in the old directory.")
+            after = str(root / item["target"]) if reference.is_absolute() else item["target"]
+            updates.append(["assessment", "achievement_standards", "source_filename", key, before, after])
+    return list(inventory.values()), updates, directories
+
+
 def migrate(root, args, parser):
     if args.rollback:
         backup = args.rollback.resolve(strict=True)
@@ -426,9 +462,11 @@ def migrate(root, args, parser):
         rollback(root, backup, journal)
         print("Rolled back file and database paths.")
         return
-    databases = ["assessment"] if args.repair_categories else list(COLUMNS)
+    databases = ["assessment"] if args.repair_categories or args.standards_only else list(COLUMNS)
     require_offline(root, databases)
-    if args.repair_categories:
+    if args.standards_only:
+        files, updates, directories = collect_standards_migration(root)
+    elif args.repair_categories:
         directories = []
         with database(root, "ro", databases) as db:
             files, updates = collect_category_repairs(root, db)
@@ -458,7 +496,10 @@ def main():
     parser.add_argument("--backup", type=Path, help="New directory outside storage, required with --apply.")
     parser.add_argument("--allow-missing", action="store_true", help="Update paths for already-missing files and keep their rows.")
     parser.add_argument("--repair-categories", action="store_true", help="Repair misplaced standards, domains, and comments in the new layout.")
+    parser.add_argument("--standards-only", action="store_true", help="Move only achievement standards and normalize their code ordering.")
     args = parser.parse_args()
+    if args.repair_categories and args.standards_only:
+        parser.error("Choose either --repair-categories or --standards-only.")
     root = args.storage.resolve(strict=True)
     with migration_lock(root):
         migrate(root, args, parser)

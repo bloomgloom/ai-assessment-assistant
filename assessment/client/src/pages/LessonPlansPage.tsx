@@ -18,8 +18,10 @@ import { useRecordsUnsavedStore } from '../stores/recordsUnsavedStore';
 interface LessonSubject extends AcademicSubjectScope { has_source: number }
 interface PlanRow {
   id: string; lessonNo: number; progress: string; content: string; memo: string;
-  kind: '개념' | '실습' | '탐구' | '기타'; sourceFiles: string; prompt: string;
+  kind: typeof ACTIVITY_KINDS[number]; sourceFiles: string; prompt: string;
 }
+
+const ACTIVITY_KINDS = ['개념', '실습', '탐구', '기타', '제외'] as const;
 interface ChatMessage { role: 'user' | 'assistant'; content: string }
 interface PlanSettings {
   record_mode: 'app' | 'excel'; source_filename: string; source_filepath: string;
@@ -101,6 +103,9 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   const [savedSettings, setSavedSettings] = useState<PlanSettings>(emptySettings);
   const [savedRows, setSavedRows] = useState<PlanRow[]>([]);
   const [missing, setMissing] = useState<string[]>([]);
+  const [linkError, setLinkError] = useState('');
+  const [loadingPlans, setLoadingPlans] = useState(true);
+  const planRequest = useRef(0);
   const [tab, setTab] = useState<LessonTab>('plans');
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -155,8 +160,11 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   }, [embedded, selected]);
 
   const load = async (scope: AcademicSubjectScope) => {
+    const request = ++planRequest.current;
+    setLoadingPlans(true);
     try {
       const { data } = await lessonPlansApi.getPlans(scope);
+      if (request !== planRequest.current) return;
       const nextSettings = { ...emptySettings, ...data.settings } as PlanSettings;
       const nextRows = (data.rows || []) as PlanRow[];
       setSettings(nextSettings);
@@ -165,8 +173,12 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
       setSavedSettings(nextSettings);
       setSavedRows(nextRows);
       setMissing(data.missingSourceFiles || []);
+      setLinkError(data.linkError || '');
     } catch (error: any) {
+      if (request !== planRequest.current) return;
       alert(error?.response?.data?.error || '수업 계획을 불러오지 못했습니다.');
+    } finally {
+      if (request === planRequest.current) setLoadingPlans(false);
     }
   };
   useEffect(() => { if (selected) void load(selected); }, [selected?.year, selected?.semester, selected?.grade, selected?.subject, selected?.has_source]);
@@ -256,7 +268,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
     const response = await lessonPlansApi.exportBackup(selected);
     await saveBlob(downloadFilename(
       response.headers['content-disposition'] || '',
-      treeBackupFilename({ ...selected, kind: '수업계획' })
+      treeBackupFilename({ ...selected, menu: '평가영역관리' })
     ), response.data);
   };
 
@@ -303,7 +315,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
         prompt: `과목: ${selected.subject}\n학년: ${selected.grade}\n교사 요청: ${planInstruction || '한 학기 차시 계획을 구성해 주세요.'}\n현재 계획: ${JSON.stringify(rows)}`,
         outputSchema: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: {
           lessonNo: { type: 'number' }, progress: { type: 'string' }, content: { type: 'string' }, memo: { type: 'string' },
-          kind: { type: 'string', enum: ['개념', '실습', '탐구', '기타'] }, sourceFiles: { type: 'string' }, prompt: { type: 'string' },
+          kind: { type: 'string', enum: [...ACTIVITY_KINDS] }, sourceFiles: { type: 'string' }, prompt: { type: 'string' },
         }, required: ['lessonNo', 'progress', 'content', 'memo', 'kind', 'sourceFiles', 'prompt'], additionalProperties: false } } }, required: ['items'], additionalProperties: false },
       });
       const parsed = parseAiJson(response.data.result);
@@ -336,7 +348,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
     finally { setGenerating(null); }
   };
 
-  const locked = settings.record_mode === 'excel';
+  const locked = loadingPlans || settings.record_mode === 'excel';
   const activeLessonTab = embeddedTab || tab;
   const allChecked = rows.length > 0 && checkedRows.size === rows.length;
   const toggleRow = (id: string, checked: boolean) => setCheckedRows(previous => {
@@ -411,10 +423,12 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
       <div className="flex-1 min-h-0 overflow-hidden px-6 pb-6 pt-6">
         {activeLessonTab === 'plans' && <div className="flex h-full min-h-0 flex-col gap-4">
           <ArtifactSourceFolderField scope={selected} value={settings.source_folder || ''} onChange={applyArtifactSourceFolder}/>
-          {locked && <div className="rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">{settings.source_filename || '선택한 일지 엑셀'}에서 불러온 차시 계획입니다. 파일 연결을 해제하기 전에는 수정하거나 행을 추가할 수 없습니다.</div>}
+          {!loadingPlans && (linkError ? <div role="alert" className="rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {settings.source_filename ? `${settings.source_filename} · ` : ''}{linkError} 연결 위치의 파일을 확인한 뒤 새로고침하세요.
+          </div> : locked && <div className="rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">{settings.source_filename || '선택한 일지 엑셀'}에서 불러온 차시 계획입니다. 파일 연결을 해제하기 전에는 수정하거나 행을 추가할 수 없습니다.</div>)}
           {!locked && <AiGenerateBox label="차시 계획 자동 생성" placeholder="차시 계획 생성을 위한 지시사항을 입력하세요." value={planInstruction} onChange={setPlanInstruction} onGenerate={generatePlans} generating={generating === 'plans'} />}
-          {missing.length > 0 && <div className="rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">산출물 원본 파일을 찾지 못했습니다: {missing.join(', ')}</div>}
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white">
+          {!loadingPlans && missing.length > 0 && <div className="rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">산출물 원본 파일을 찾지 못했습니다: {missing.join(', ')}</div>}
+          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 ${linkError ? 'bg-gray-100' : 'bg-white'}`}>
             {!locked && <div className="flex shrink-0 justify-end border-b border-gray-200 px-2 py-1.5">
               <button type="button" className="btn-secondary text-red-700 disabled:opacity-50"
                 disabled={!checkedRows.size || saving}
@@ -436,7 +450,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
                   {([['lessonNo','차시'],['progress','진도'],['content','내용'],['memo','메모'],['kind','종류'],['sourceFiles','산출물'],['prompt','프롬프트'],['delete','']] as const).map(([key,label], columnIndex) => <th key={key} className="relative border-r px-3 py-2 text-center font-medium text-gray-600 select-none" style={{ width: planWidths[key], minWidth: planWidths[key] }}>{label}{columnIndex === 0 && !locked && <button type="button" className="absolute bottom-0 left-0 z-30 -translate-x-1/2 translate-y-1/2 rounded-full border border-blue-200 bg-white p-0.5 text-blue-600 opacity-0 shadow-sm transition-opacity hover:bg-blue-50 group-hover/plan-head:opacity-100 focus:opacity-100" title="맨 위에 행 추가" onClick={() => insertRow(0)}><Plus size={12}/></button>}<div className="records-table-column-resize-handle absolute inset-y-0 right-0 z-10 cursor-col-resize" onMouseDown={event => handleColumnResizeStart(event,key,planColumnDefaults[key])}/></th>)}
                 </tr></thead>
                 <tbody>
-                  {rows.map((row, index) => {
+                  {!loadingPlans && rows.map((row, index) => {
                     const height = rowHeight(row.id);
                     return <tr key={row.id} className="records-table-row group/plan-row border-b border-gray-100 align-top">
                       {!locked && <td className="border-r text-center align-middle">
@@ -445,12 +459,13 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
                       </td>}
                       <td className="group/insert relative border-r p-1">{!locked && index > 0 && <button type="button" className="absolute left-0 top-0 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border border-blue-200 bg-white p-0.5 text-blue-600 opacity-0 shadow-sm transition-opacity group-hover/insert:opacity-100 focus:opacity-100" title="이 위에 행 추가" onClick={() => insertRow(index)}><Plus size={12}/></button>}<input className="input w-full px-2 text-center text-xs disabled:bg-gray-100 disabled:text-gray-400" style={{ height }} disabled={locked} type="number" min={1} step={1} value={row.lessonNo} onChange={event => updateRow(index,'lessonNo',Math.max(1,Math.trunc(Number(event.target.value)||1)))} data-row={index} data-col={0} onKeyDown={event => handleKeyNavigation(event,index,0)}/>{renderCellResizeHandles(row.id,'lessonNo',planColumnDefaults.lessonNo)}</td>
                       {(['progress','content','memo'] as const).map((field, fieldIndex) => <td key={field} className="relative border-r p-1"><StableTextarea className="textarea w-full resize-none text-xs disabled:bg-gray-100 disabled:text-gray-400" style={{ height, minHeight: 40 }} disabled={locked} value={row[field]} onChange={event => updateRow(index,field,event.target.value)} data-row={index} data-col={fieldIndex+1} onKeyDown={event => handleKeyNavigation(event,index,fieldIndex+1)}/>{renderCellResizeHandles(row.id,field,planColumnDefaults[field])}</td>)}
-                      <td className="relative border-r p-1"><select className="input w-full px-2 text-xs disabled:bg-gray-100 disabled:text-gray-400" style={{ height }} disabled={locked} value={row.kind} onChange={event => updateRow(index,'kind',event.target.value)} data-row={index} data-col={4} onKeyDown={event => handleKeyNavigation(event,index,4)}>{['개념','실습','탐구','기타'].map(value => <option key={value}>{value}</option>)}</select>{renderCellResizeHandles(row.id,'kind',planColumnDefaults.kind)}</td>
+                      <td className="relative border-r p-1"><select className="input w-full px-2 text-xs disabled:bg-gray-100 disabled:text-gray-400" style={{ height }} disabled={locked} value={row.kind} onChange={event => updateRow(index,'kind',event.target.value)} data-row={index} data-col={4} onKeyDown={event => handleKeyNavigation(event,index,4)}>{ACTIVITY_KINDS.map(value => <option key={value}>{value}</option>)}</select>{renderCellResizeHandles(row.id,'kind',planColumnDefaults.kind)}</td>
                       {(['sourceFiles','prompt'] as const).map((field, fieldIndex) => <td key={field} className="relative border-r p-1"><StableTextarea className="textarea w-full resize-none text-xs disabled:bg-gray-100 disabled:text-gray-400" style={{ height, minHeight: 40 }} disabled={locked} value={row[field]} onChange={event => updateRow(index,field,event.target.value)} data-row={index} data-col={fieldIndex+5} onKeyDown={event => handleKeyNavigation(event,index,fieldIndex+5)}/>{renderCellResizeHandles(row.id,field,planColumnDefaults[field])}</td>)}
                       <td className="relative border-r p-1 text-center"><div className="flex items-center justify-center" style={{ height }}>{!locked && <button className="rounded p-1 text-red-400 hover:bg-red-50" title="행 삭제" onClick={() => deleteRows(new Set([row.id]))}><Trash2 size={13}/></button>}</div>{renderCellResizeHandles(row.id,'delete',planColumnDefaults.delete)}</td>
                     </tr>;
                   })}
-                  {rows.length === 0 && <tr><td colSpan={locked ? 8 : 9} className="px-4 py-8 text-center text-gray-400">차시 계획이 없습니다.</td></tr>}
+                  {loadingPlans && <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">차시 계획을 불러오는 중입니다.</td></tr>}
+                  {!loadingPlans && rows.length === 0 && !linkError && <tr><td colSpan={locked ? 8 : 9} className="px-4 py-8 text-center text-gray-400">차시 계획이 없습니다.</td></tr>}
                   {!locked && rows.length > 0 && <tr className="group/insert-last h-8"><td className="border-r"/><td className="relative border-r"><button type="button" className="absolute left-0 top-0 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border border-blue-200 bg-white p-0.5 text-blue-600 opacity-0 shadow-sm transition-opacity group-hover/insert-last:opacity-100 focus:opacity-100" title="맨 아래에 행 추가" onClick={() => insertRow(rows.length)}><Plus size={12}/></button></td><td colSpan={7}/></tr>}
                 </tbody>
               </table>

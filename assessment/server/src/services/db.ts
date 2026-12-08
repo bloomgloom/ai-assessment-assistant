@@ -1,10 +1,27 @@
 import { createClient, type Client, type InValue } from '@libsql/client';
 import path from 'path';
 import { DATA_DIR, ensureDir } from './storage';
+import { ACTIVITY_KINDS } from './activityRules';
 
 ensureDir(DATA_DIR);
 
 const DB_PATH = path.join(DATA_DIR, 'assessment.db');
+const CREATE_LESSON_PLANS = `CREATE TABLE IF NOT EXISTS lesson_plans (
+  id          TEXT PRIMARY KEY,
+  year        INTEGER NOT NULL,
+  semester    INTEGER NOT NULL,
+  grade       INTEGER NOT NULL,
+  subject     TEXT NOT NULL,
+  lesson_no   REAL NOT NULL,
+  progress    TEXT NOT NULL DEFAULT '',
+  content     TEXT NOT NULL DEFAULT '',
+  memo        TEXT NOT NULL DEFAULT '',
+  kind        TEXT NOT NULL DEFAULT '기타' CHECK(kind IN (${ACTIVITY_KINDS.map(kind => `'${kind}'`).join(', ')})),
+  source_files TEXT NOT NULL DEFAULT '',
+  prompt      TEXT NOT NULL DEFAULT '',
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  updated_at  TEXT DEFAULT (datetime('now'))
+)`;
 
 let client: Client | null = null;
 let initialized = false;
@@ -313,22 +330,7 @@ export async function initDb(): Promise<void> {
       UNIQUE(year, semester, grade, subject)
     );
 
-    CREATE TABLE IF NOT EXISTS lesson_plans (
-      id          TEXT PRIMARY KEY,
-      year        INTEGER NOT NULL,
-      semester    INTEGER NOT NULL,
-      grade       INTEGER NOT NULL,
-      subject     TEXT NOT NULL,
-      lesson_no   REAL NOT NULL,
-      progress    TEXT NOT NULL DEFAULT '',
-      content     TEXT NOT NULL DEFAULT '',
-      memo        TEXT NOT NULL DEFAULT '',
-      kind        TEXT NOT NULL DEFAULT '기타' CHECK(kind IN ('개념', '실습', '탐구', '기타')),
-      source_files TEXT NOT NULL DEFAULT '',
-      prompt      TEXT NOT NULL DEFAULT '',
-      sort_order  INTEGER NOT NULL DEFAULT 0,
-      updated_at  TEXT DEFAULT (datetime('now'))
-    );
+    ${CREATE_LESSON_PLANS};
 
     CREATE TABLE IF NOT EXISTS activity_dates (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -453,7 +455,20 @@ export async function initDb(): Promise<void> {
          GROUP BY year, semester, grade, subject
        )`
   );
+  await migrateLessonPlanKinds();
   initialized = true;
+}
+
+async function migrateLessonPlanKinds(): Promise<void> {
+  const db = getClient();
+  const schema = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='lesson_plans'");
+  if (String(schema.rows[0]?.sql).includes("'제외'")) return;
+  await db.batch([
+    'ALTER TABLE lesson_plans RENAME TO lesson_plans_old',
+    CREATE_LESSON_PLANS,
+    'INSERT INTO lesson_plans SELECT * FROM lesson_plans_old',
+    'DROP TABLE lesson_plans_old',
+  ], 'write');
 }
 
 async function seedExistingScoreHistory(): Promise<void> {

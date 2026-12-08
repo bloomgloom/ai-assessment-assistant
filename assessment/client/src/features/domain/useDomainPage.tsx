@@ -1,4 +1,4 @@
-import { Award, BookOpen, CalendarRange, ClipboardCheck, Download, FileText, RefreshCw, Save, School, Sparkles, Upload } from 'lucide-react';
+import { Award, BookOpen, CalendarRange, ClipboardCheck, Download, FileText, RefreshCw, Save, School, Sparkles } from 'lucide-react';
 import { PageHeaderAction } from '../../components/common/PageHeaderActions';
 import { PageTab } from '../../components/common/PageTabs';
 import { DOMAIN_PAGE_TEXT, DOMAIN_TAB_TEXT, DomainTab } from './constants';
@@ -8,12 +8,17 @@ import { useRecordsUnsavedStore } from '../../stores/recordsUnsavedStore';
 import { useEffect } from 'react';
 import { subscribeLessonJournalLinkChanged } from '../../components/common/LessonJournalLink';
 import { useWrittenExamWorkspace } from './useWrittenExamWorkspace';
+import { SubjectStandards, useEvaluationBackupActions } from './SubjectStandards';
 
 export function useDomainPage() {
   const domain = useDomainController();
   const written = useWrittenExamWorkspace(domain.selectedSubject, domain.selectedDomain, domain.activeTab, domain.setIsDirty);
   const aiEnabled = useAiEnabled();
   const lessonTab = ['lesson-plans', 'activity-records', 'activity-summary'].includes(domain.activeTab);
+  const standardsSubject = domain.activeTab === 'subject-standards' && !domain.selectedDomain ? domain.selectedSubject : null;
+  const backupActions = useEvaluationBackupActions(
+    domain.selectedSubject, domain.selectedDomain, !!standardsSubject, domain.reloadBackupScope,
+  );
   useEffect(() => subscribeLessonJournalLinkChanged(() => { void domain.reloadSubjects(); }), [domain.reloadSubjects]);
 
   const domainTabs: PageTab<DomainTab>[] = [
@@ -25,14 +30,15 @@ export function useDomainPage() {
       icon: <BookOpen size={14} />,
       color: domain.isCustomDomain ? DOMAIN_TAB_TEXT.domainTabs.records.customColor : DOMAIN_TAB_TEXT.domainTabs.records.color,
     },
-    { ...DOMAIN_TAB_TEXT.domainTabs.comments, icon: <Sparkles size={14} /> },
     { ...DOMAIN_TAB_TEXT.domainTabs.assignment, icon: <FileText size={14} /> },
   ];
   const subjectTabs: PageTab<DomainTab>[] = [
+    { ...DOMAIN_TAB_TEXT.subjectTabs.standards, icon: <Award size={14} /> },
     { ...DOMAIN_TAB_TEXT.subjectTabs.ratio, icon: <ClipboardCheck size={14} /> },
     { ...DOMAIN_TAB_TEXT.subjectTabs.lessonPlans, icon: <CalendarRange size={14} /> },
     { ...DOMAIN_TAB_TEXT.subjectTabs.activityRecords, icon: <BookOpen size={14} /> },
     { ...DOMAIN_TAB_TEXT.subjectTabs.activitySummary, icon: <Sparkles size={14} /> },
+    { ...DOMAIN_TAB_TEXT.subjectTabs.comments, icon: <Sparkles size={14} /> },
   ];
   const headerActions: PageHeaderAction[] = [
     ...(domain.selectedSubject && lessonTab ? [
@@ -51,18 +57,8 @@ export function useDomainPage() {
         onClick: () => window.dispatchEvent(new Event('lesson-plan-download')),
         title: '차시별 진도계획 다운로드', ariaLabel: '차시별 진도계획 다운로드',
       },
-      {
-        key: 'lesson-backup-upload', icon: <Upload size={14} />,
-        onClick: () => window.dispatchEvent(new Event('lesson-plan-backup-upload')),
-        title: '복원', ariaLabel: '수업 계획 복원',
-      },
-      {
-        key: 'lesson-backup-download', icon: <Download size={14} />,
-        onClick: () => window.dispatchEvent(new Event('lesson-plan-backup-download')),
-        title: '백업', ariaLabel: '수업 계획 백업',
-      },
     ] : []),
-    ...(domain.selectedSubject && !lessonTab ? [{
+    ...(domain.selectedSubject && !lessonTab && !standardsSubject ? [{
       key: 'save',
       variant: 'primary' as const,
       label: domain.saving ? DOMAIN_PAGE_TEXT.savingLabel : DOMAIN_PAGE_TEXT.saveLabel,
@@ -72,25 +68,7 @@ export function useDomainPage() {
       title: DOMAIN_PAGE_TEXT.saveLabel,
       ariaLabel: DOMAIN_PAGE_TEXT.saveLabel,
     }] : []),
-    ...(!lessonTab ? [{
-      key: 'upload-config',
-      type: 'file',
-      icon: <Upload size={14} />,
-      inputRef: domain.configFileRef,
-      accept: '.xlsx,.xls',
-      onChange: domain.handleUploadConfig,
-      loading: domain.uploadingConfig,
-      disabled: domain.uploadingConfig,
-      title: '복원',
-      ariaLabel: '평가 영역 복원',
-    } as PageHeaderAction] : []),
-    ...(domain.selectedSubject && !lessonTab ? [{
-      key: 'download-config',
-      icon: <Download size={14} />,
-      onClick: domain.handleDownloadConfig,
-      title: '백업',
-      ariaLabel: '평가 영역 백업',
-    }] : []),
+    ...backupActions,
   ];
 
   return {
@@ -149,6 +127,10 @@ export function useDomainPage() {
       },
     } : undefined,
     writtenContent: written.active ? written.content : null,
+    backupRevision: domain.backupRevision,
+    subjectStandardsContent: standardsSubject ? (
+      <SubjectStandards key={JSON.stringify([standardsSubject.year, standardsSubject.semester, standardsSubject.grade, standardsSubject.subject])} subject={standardsSubject} />
+    ) : null,
     contentProps: {
       selectedSubject: domain.selectedSubject,
       selectedDomain: domain.selectedDomain,

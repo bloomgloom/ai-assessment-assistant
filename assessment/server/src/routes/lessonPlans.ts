@@ -9,6 +9,7 @@ import { WorkbookGateway, type JournalClassroom, type LessonPlanRow } from '../s
 import { decodeUploadFilename } from '../services/filename';
 import { ensureDir, EVALUATION_DOMAINS_DIR, moveFileToTrash, resolveStoredPath, toStoredPath } from '../services/storage';
 import { treeBackupFilename } from '../services/backupFilename';
+import { normalizeActivityKind } from '../services/activityRules';
 
 const router = Router();
 const LESSON_PLAN_UPLOAD_DIR = path.join(EVALUATION_DOMAINS_DIR, 'lesson-plans');
@@ -74,7 +75,7 @@ function formatWorkbook(workbook: ExcelJS.Workbook) {
   }
 }
 
-async function readSettings(value: Scope) {
+export async function readSettings(value: Scope) {
   const row = await queryOne<any>(
     'SELECT * FROM subject_plan_settings WHERE year=? AND semester=? AND grade=? AND subject=?',
     [value.year, value.semester, value.grade, value.subject]
@@ -82,11 +83,13 @@ async function readSettings(value: Scope) {
   return { ...DEFAULTS, ...row, ...value };
 }
 
-async function readPlanRows(value: Scope, providedSettings?: any): Promise<LessonPlanRow[]> {
+export async function readPlanRows(value: Scope, providedSettings?: any): Promise<LessonPlanRow[]> {
   const settings = providedSettings ?? await readSettings(value);
   if (settings.record_mode === 'excel') {
     const filepath = resolveStoredPath(settings.source_filepath || settings.excel_path || '');
-    if (!filepath || !fs.existsSync(filepath)) throw new Error('연결한 일지 엑셀 파일을 찾을 수 없습니다.');
+    if (!filepath || !fs.statSync(filepath, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('연결한 일지 엑셀 파일을 찾을 수 없습니다.');
+    }
     return (await WorkbookGateway.open(filepath)).readPlans();
   }
   const stored = await queryAll<any>(
@@ -231,7 +234,9 @@ router.put('/settings/:subject', async (req, res) => {
 });
 
 function missingSourceFiles(rows: LessonPlanRow[], sourceFolder: string): string[] {
-  if (!sourceFolder || !fs.existsSync(sourceFolder)) return [];
+  if (!sourceFolder) return [];
+  const required = [...new Set(rows.flatMap(row => row.sourceFiles.split(',').map(value => value.trim()).filter(Boolean)))];
+  if (!required.length || !fs.statSync(sourceFolder, { throwIfNoEntry: false })?.isDirectory()) return required;
   const names = new Set<string>();
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -241,8 +246,7 @@ function missingSourceFiles(rows: LessonPlanRow[], sourceFolder: string): string
     }
   };
   walk(sourceFolder);
-  return [...new Set(rows.flatMap(row => row.sourceFiles.split(',').map(v => v.trim()).filter(Boolean)))]
-    .filter(name => !names.has(path.basename(name).normalize('NFC')));
+  return required.filter(name => !names.has(path.basename(name).normalize('NFC')));
 }
 
 async function artifactSourceFolderState(value: Scope) {
@@ -297,21 +301,16 @@ router.get('/plans/:subject', async (req, res) => {
   const value = scope(req);
   if (!validScope(value)) return res.status(400).json({ error: '학년도, 학기, 학년, 과목이 필요합니다.' });
   const settings = await readSettings(value);
-  let rows: LessonPlanRow[];
-  if (settings.record_mode === 'excel') {
-    const filepath = resolveStoredPath(settings.source_filepath || settings.excel_path || '');
-    if (!filepath || !fs.existsSync(filepath)) return res.status(400).json({ error: '업로드한 일지 엑셀 파일을 찾을 수 없습니다.' });
-    rows = (await WorkbookGateway.open(filepath)).readPlans();
-  } else {
-    const stored = await queryAll<any>(
-      `SELECT id, lesson_no, progress, content, memo, kind, source_files, prompt
-       FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=? ORDER BY sort_order,id`,
-      [value.year, value.semester, value.grade, value.subject]
-    );
-    rows = stored.map(row => ({ id: row.id, lessonNo: row.lesson_no, progress: row.progress, content: row.content,
-      memo: row.memo, kind: row.kind, sourceFiles: row.source_files, prompt: row.prompt }));
+  let rows: LessonPlanRow[] = [];
+  let linkError = '';
+  try {
+    rows = await readPlanRows(value, settings);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (settings.record_mode !== 'excel') return res.status(400).json({ error: message });
+    linkError = message;
   }
-  res.json({ settings, rows, missingSourceFiles: missingSourceFiles(rows, settings.source_folder) });
+  res.json({ settings, rows, linkError, missingSourceFiles: rows.length ? missingSourceFiles(rows, settings.source_folder) : [] });
 });
 
 router.put('/plans/:subject', async (req, res) => {
@@ -323,7 +322,7 @@ router.put('/plans/:subject', async (req, res) => {
   await transaction(async () => {
     await execute('DELETE FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=?', [value.year, value.semester, value.grade, value.subject]);
     for (const [index, row] of rows.entries()) {
-      const kind = ['개념', '실습', '탐구', '기타'].includes(row.kind) ? row.kind : '기타';
+      const kind = normalizeActivityKind(row.kind);
       await execute(
         `INSERT INTO lesson_plans(id,year,semester,grade,subject,lesson_no,progress,content,memo,kind,source_files,prompt,sort_order,updated_at)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))`,
@@ -429,7 +428,10 @@ router.get('/backup/export', async (req, res) => {
   comprehensive.addRow(['공통', settings.comprehensive_prompt]);
   formatWorkbook(workbook);
   const buffer = await workbook.xlsx.writeBuffer();
-  const filename = treeBackupFilename({ ...value, kind: '수업계획' });
+  const room = String(req.query.room || '');
+  const filename = treeBackupFilename({
+    ...value, scope: room, menu: room ? '활동기록관리' : '평가영역관리',
+  });
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeDownloadName(filename)}`);
   res.send(Buffer.from(buffer));
@@ -461,7 +463,7 @@ router.post('/backup/upload', upload.single('file'), async (req, res) => {
         lessonNo,
         progress: workbookCellText(row.getCell(3).value), content: workbookCellText(row.getCell(4).value),
         memo: workbookCellText(row.getCell(5).value),
-        kind: ['개념', '실습', '탐구', '기타'].includes(kindValue) ? kindValue as LessonPlanRow['kind'] : '기타',
+        kind: normalizeActivityKind(kindValue),
         sourceFiles: workbookCellText(row.getCell(7).value), prompt: workbookCellText(row.getCell(8).value),
       });
     }

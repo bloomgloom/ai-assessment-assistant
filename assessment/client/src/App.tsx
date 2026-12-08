@@ -1,10 +1,9 @@
 import { BrowserRouter, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom';
 import {
-  Settings, BookOpen, ClipboardList, ListChecks, Loader2, LogOut, Menu, CalendarDays
+  Settings, ClipboardList, ListChecks, Loader2, LogOut, Menu, CalendarDays
 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import SettingsPage from './pages/SettingsPage';
-import CriteriaPage from './pages/CriteriaPage';
 import DomainPage from './pages/DomainPage';
 import RecordsPage from './pages/RecordsPage';
 import ActivityPage from './pages/ActivityPage';
@@ -19,7 +18,7 @@ const ArtifactPreviewStandalonePage = lazy(() =>
   import('./components/ArtifactPreviewModal').then((module) => ({ default: module.ArtifactPreviewStandalonePage }))
 );
 
-const SAVEABLE_PATHS = ['/criteria', '/domains', '/activity', '/records', '/settings'];
+const SAVEABLE_PATHS = ['/domains', '/activity', '/records', '/settings'];
 
 function LastLocationSaver() {
   const location = useLocation();
@@ -40,7 +39,6 @@ function Sidebar() {
     (window as any).__hasUnsavedChanges = hasUnsavedRecords;
   }, [hasUnsavedRecords]);
   const links = [
-    { to: '/criteria', label: '성취 기준 관리', icon: BookOpen },
     { to: '/domains', label: '평가 영역 관리', icon: ListChecks },
     { to: '/activity', label: '활동 기록 관리', icon: CalendarDays },
     { to: '/records', label: '채점 기록 관리', icon: ClipboardList },
@@ -138,9 +136,9 @@ export default function App() {
                 <LessonJournalLinkDialogHost />
                 <div className="min-h-0 min-w-0 flex-1 overflow-auto">
                   <Routes>
-                    <Route path="/" element={<Navigate to={localStorage.getItem('lastPath') || '/criteria'} replace />} />
+                    <Route path="/" element={<Navigate to={localStorage.getItem('lastPath') || '/domains'} replace />} />
                     <Route path="/settings" element={<SettingsPage />} />
-                    <Route path="/criteria" element={<CriteriaPage />} />
+                    <Route path="/criteria" element={<Navigate to="/domains" replace />} />
                     <Route path="/domains" element={<DomainPage />} />
                     <Route path="/lesson-plans" element={<Navigate to="/domains" replace />} />
                     <Route path="/activity" element={<ActivityPage />} />

@@ -4,8 +4,8 @@ export interface TreeBackupFilenameOptions {
   grade: number;
   subject: string;
   scope?: string;
-  kind: string;
-  compactScope?: boolean;
+  menu: '평가영역관리' | '활동기록관리' | '채점기록관리';
+  extension?: string;
 }
 
 function safeFilenameSegment(value: unknown): string {
@@ -13,7 +13,6 @@ function safeFilenameSegment(value: unknown): string {
     .normalize('NFC')
     .trim()
     .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '-')
-    .replace(/_+/g, '-')
     .replace(/\s+/g, ' ')
     .replace(/-+/g, '-')
     .replace(/^[. -]+|[. -]+$/g, '');
@@ -21,27 +20,24 @@ function safeFilenameSegment(value: unknown): string {
 
 function compactAreaName(value: string): string {
   const characters = Array.from(safeFilenameSegment(value));
-  return characters.length <= 24
-    ? characters.join('')
-    : `${characters.slice(0, 12).join('')}-${characters.slice(-8).join('')}`;
-}
-
-export function roomNumber(value: unknown): string {
-  return String(value ?? '').match(/\d+/)?.[0] || '';
+  if (characters.length <= 24) return characters.join('');
+  const leading = characters.slice(0, 10).join('');
+  const trailing = characters.slice(-9).join('');
+  const first = characters[10] === ' ' ? leading : leading.replace(/ +\S+$/, '');
+  const last = characters.at(-10) === ' ' ? trailing : trailing.replace(/^\S+ +/, '');
+  return `${first.trimEnd()} ... ${last.trimStart()}`;
 }
 
 export function treeBackupFilename(options: TreeBackupFilenameOptions): string {
-  const scope = options.scope
-    ? (options.compactScope ? compactAreaName(options.scope) : safeFilenameSegment(options.scope))
-    : '';
+  const extension = safeFilenameSegment(options.extension || 'xlsx') || 'xlsx';
   return `${[
+    options.menu,
     Math.trunc(options.year),
     Math.trunc(options.semester),
     Math.trunc(options.grade),
     safeFilenameSegment(options.subject),
-    scope,
-    safeFilenameSegment(options.kind),
-  ].filter(value => value !== '').join('_')}.xlsx`;
+    compactAreaName(options.scope ?? ''),
+  ].filter(value => value !== '').join('_')}.${extension}`;
 }
 
 export function downloadFilename(disposition: string, fallback: string): string {

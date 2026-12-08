@@ -77,7 +77,7 @@ class StorageMigrationTest(unittest.TestCase):
         self.assertEqual(status, "accepted")
         self.assertEqual((self.root / teacher).read_bytes(), self.files[self.teacher])
         self.assertEqual((self.root / student).read_bytes(), self.files[self.student])
-        self.assertEqual((self.root / "uploads/achievement-standards/123_standard.txt").read_bytes(), b"standard source")
+        self.assertEqual((self.root / "uploads/evaluation-domains/achievement-standards/123_standard.txt").read_bytes(), b"standard source")
         self.assertEqual((self.root / "uploads/evaluation-domains/assignment-resources/github.txt").read_bytes(), b"github resource")
         self.assertEqual((self.root / "generated/assignment-runs/resources/123/resource.txt").read_bytes(), b"snapshot")
         self.assertEqual((self.root / "cache/llm/pdf-images/image.txt").read_bytes(), b"cache")
@@ -107,7 +107,7 @@ class StorageMigrationTest(unittest.TestCase):
         self.sql("assessment", "INSERT INTO subject_domains VALUES ('domain.txt'), ('misplaced-domain.txt')")
         self.migrate("--apply", "--backup", str(self.backup))
         correct_domain = self.root / "uploads/evaluation-domains/domain-sources/123_domain.txt"
-        standards = self.root / "uploads/achievement-standards"
+        standards = self.root / "uploads/evaluation-domains/achievement-standards"
         relative_comments = "uploads/assessment/records/performance/123_과목세특.txt"
         misfiled_comments = self.root / relative_comments
         misfiled_comments.write_bytes(b"comments")
@@ -130,6 +130,31 @@ class StorageMigrationTest(unittest.TestCase):
         self.assertTrue(misfiled_comments.is_file())
         self.assertTrue(misfiled_domain.is_file())
         self.assertEqual(self.sql("assessment", "SELECT comments_filepath FROM classes"), [(relative_comments,)])
+
+    def test_standards_only_moves_sources_reorders_codes_and_rolls_back(self):
+        old = "uploads/achievement-standards/original.xlsx"
+        new = "uploads/evaluation-domains/achievement-standards/original.xlsx"
+        (self.root / old).parent.mkdir()
+        (self.root / old).write_bytes(b"standards")
+        self.sql("assessment", """CREATE TABLE achievement_standards (
+            id INTEGER PRIMARY KEY, year INTEGER, semester INTEGER, grade INTEGER, subject TEXT,
+            code TEXT, content TEXT, level TEXT, sort_order INTEGER, source_filename TEXT
+        )""")
+        self.sql("assessment", """INSERT INTO achievement_standards VALUES
+            (1, 2026, 2, 1, '테스트', '[코드02]', '기준 2', 'A', 0, ?),
+            (2, 2026, 2, 1, '테스트', '[코드01]', '기준 1', 'A', 1, 'original.xlsx')
+        """, (str(self.root / old),))
+        rows = "SELECT sort_order, source_filename FROM achievement_standards ORDER BY id"
+        self.assertIn("1 files and 3 database paths", self.migrate("--standards-only"))
+        self.migrate("--standards-only", "--apply", "--backup", str(self.backup))
+        self.assertEqual((self.root / new).read_bytes(), b"standards")
+        self.assertFalse((self.root / old).exists())
+        self.assertTrue((self.root / self.teacher).exists())
+        self.assertEqual(self.sql("assessment", rows), [(1, str(self.root / new)), (0, "original.xlsx")])
+        self.assertFalse((self.backup / "assignment.db").exists())
+        self.migrate("--rollback", str(self.backup))
+        self.assertEqual((self.root / old).read_bytes(), b"standards")
+        self.assertEqual(self.sql("assessment", rows), [(0, str(self.root / old)), (1, "original.xlsx")])
 
 
 if __name__ == "__main__":

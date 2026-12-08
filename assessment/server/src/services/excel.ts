@@ -248,9 +248,7 @@ export async function parseScoringExcel(filePath: string): Promise<{
   return { domains, students };
 }
 
-export async function parseAreaManagementExcel(filePath: string): Promise<AreaManagementData> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.readFile(filePath);
+export async function parseAreaManagementExcel(wb: ExcelJS.Workbook): Promise<AreaManagementData> {
   const sheet = wb.worksheets[0];
   if (!sheet) throw new Error('엑셀 파일에 시트가 없습니다.');
 
@@ -305,9 +303,7 @@ export async function parseAreaManagementExcel(filePath: string): Promise<AreaMa
   return { info, rows };
 }
 
-export async function parseAchievementStandardsExcel(filePath: string): Promise<AchievementStandardsData> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.readFile(filePath);
+export async function parseAchievementStandardsExcel(wb: ExcelJS.Workbook): Promise<AchievementStandardsData> {
   const sheet = wb.worksheets[0];
   if (!sheet) throw new Error('엑셀 파일에 시트가 없습니다.');
 

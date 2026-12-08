@@ -19,6 +19,7 @@ async function createAnonymousJournalFixture(filepath: string) {
   plans.addRow([1, '도입', '익명 예제 시작', '', '개념', 'reference-01.txt', '사실만 기록한다.']);
   plans.addRow([2, '실습', '익명 예제 수행', '', '실습', 'reference-02.ipynb', '완료 단계를 쓴다.']);
   plans.addRow([2, '보충 실습', '진도가 늦은 경우의 중복 차시', '', '실습', 'reference-02.ipynb', '변경 사항을 쓴다.']);
+  plans.addRow([3, '안내', '', '', '제외', '', '']);
 
   const room = workbook.addWorksheet('1');
   room.getCell('A6').value = 1; room.getCell('B6').value = 1; room.getCell('C6').value = 1;
@@ -60,7 +61,8 @@ async function main() {
     const reader = await WorkbookGateway.open(xlsxPath);
     const planRows = reader.readPlans();
     assert.equal(planRows[0].sourceFiles, 'reference-01.txt');
-    assert.deepEqual(planRows.map(row => row.lessonNo), [1, 2, 2]);
+    assert.deepEqual(planRows.map(row => row.lessonNo), [1, 2, 2, 3]);
+    assert.equal(planRows[3].kind, '제외');
     const dates = reader.readClassroom('1강의실');
     assert.equal(dates[0].date, '2099-08-11');
     assert.equal(dates[0].progress, '도입');
@@ -114,6 +116,8 @@ async function main() {
     await planOnlyWorkbook.xlsx.readFile(planOnlyPath);
     assert.deepEqual(planOnlyWorkbook.worksheets.map(sheet => sheet.name), ['진도']);
     const exportedPlan = planOnlyWorkbook.getWorksheet('진도')!;
+    assert.equal(exportedPlan.getCell('E5').value, '제외');
+    assert.deepEqual(exportedPlan.getCell('E2').dataValidation.formulae, ['"개념,실습,탐구,기타,제외"']);
     assert.equal(exportedPlan.views[0].state, 'frozen');
     assert.equal((exportedPlan.views[0] as any).ySplit, 1);
     assert.equal((exportedPlan.getCell('A1').fill as ExcelJS.FillPattern).fgColor?.argb, 'FFD9D9D9');

@@ -6,7 +6,7 @@ import { execute, queryAll, queryOne, transaction } from '../services/db';
 import { ACTIVITY_RECORDS_DIR, TEMP_DIR, ensureDir, moveFileToTrash, resolveStoredPath, restoreTrashedFile, toStoredPath } from '../services/storage';
 import { entriesFromImportSource } from '../services/importEntries';
 import { ArtifactImportService, parseBulkExistingPolicy, preflightArtifactImports, type ArtifactImportResult } from '../services/artifactImportService';
-import { WorkbookGateway } from '../services/lessonPlanExcel';
+import { WorkbookGateway, type LessonPlanRow } from '../services/lessonPlanExcel';
 import { prepareArtifactPromptContents, type ArtifactRow } from '../services/artifactPrompt';
 import { buildAnthropicMessageParams, callLLM, createAnthropicMessageBatch, getLLMSettings, type AnthropicBatchRequest } from '../services/llm';
 import { decodeUploadFilename } from '../services/filename';
@@ -23,6 +23,7 @@ const upload = multer({ dest: TEMP_DIR, limits: { fileSize: 500 * 1024 * 1024 } 
 
 interface ClassRow { id: number; year: number; semester: number; grade: number; subject: string; room: string }
 interface StudentRow { id: number; student_num: number; name: string }
+interface ActivityTarget { student_id: number; activity_date_id?: number }
 
 function resultStudent(student: StudentRow) {
   return {
@@ -538,7 +539,7 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
 });
 
 function findSourceFile(root: string, filename: string): string {
-  if (!root || !filename || !fs.existsSync(root)) return '';
+  if (!root || !filename || !fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) return '';
   const target = path.basename(filename).normalize('NFC');
   const walk = (dir: string): string => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -549,6 +550,45 @@ function findSourceFile(root: string, filename: string): string {
     return '';
   };
   return walk(root);
+}
+
+class MissingActivitySourceError extends Error {}
+
+function checkSourceArtifacts(artifacts: ArtifactRow[], lessonNo: number) {
+  const unavailable = artifacts.filter(artifact => {
+    try {
+      if (!artifact.filepath || !fs.statSync(artifact.filepath).isFile()) return true;
+      fs.accessSync(artifact.filepath, fs.constants.R_OK);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  if (unavailable.length) {
+    throw new MissingActivitySourceError(
+      `${lessonNo}차시 산출물 원본을 찾거나 읽을 수 없어 AI 생성을 중단했습니다. 파일: ${unavailable.map(file => file.filename).join(', ')}`
+    );
+  }
+}
+
+async function preflightActivitySources(
+  cls: ClassRow, targets: ActivityTarget[], plans: Awaited<ReturnType<typeof activityGenerationPlans>>, sourceFolder: string,
+) {
+  const targetDates = new Set(targets.map(target => Number(target.activity_date_id)));
+  const dates = await queryAll<{ id: number; lesson_no: number }>(
+    "SELECT id,lesson_no FROM activity_dates WHERE class_id=? AND source_mode!='excel_deleted' ORDER BY activity_date", [cls.id]
+  );
+  const sources = new Map<number, { artifacts: ArtifactRow[]; lessonNo: number }>();
+  for (const date of dates) {
+    if (!targetDates.has(date.id)) continue;
+    const filenames = [...new Set((plans.get(date.lesson_no)?.sourceFiles || '').split(',').map(value => value.trim()).filter(Boolean))];
+    const artifacts = filenames.map((filename, index) => ({
+      id: -(index + 1), filename, filepath: findSourceFile(sourceFolder, filename), mime_type: mimeType(filename),
+    }));
+    checkSourceArtifacts(artifacts, date.lesson_no);
+    if (artifacts.length) sources.set(date.id, { artifacts, lessonNo: date.lesson_no });
+  }
+  return sources;
 }
 
 function sanitizeStudentText(text: string, student: { student_num: number; name: string; personal_num?: string }): string {
@@ -564,21 +604,54 @@ function summaryFromResponse(text: string): string {
   return String(parsed.summary || '').trim();
 }
 
+async function activityGenerationPlans(cls: ClassRow, settings: any) {
+  let rows: Array<Pick<LessonPlanRow, 'lessonNo' | 'kind' | 'content' | 'prompt' | 'sourceFiles'>>;
+  if (settings.record_mode === 'excel') {
+    const filepath = resolveStoredPath(settings.source_filepath || settings.excel_path || '');
+    if (!filepath) throw new Error('연결한 일지 엑셀 파일을 찾을 수 없습니다.');
+    rows = (await WorkbookGateway.open(filepath)).readPlans();
+  } else {
+    rows = await queryAll(
+      `SELECT lesson_no AS lessonNo, kind, content, prompt, source_files AS sourceFiles
+       FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=? ORDER BY sort_order,id`,
+      [cls.year, cls.semester, cls.grade, cls.subject]
+    );
+  }
+  const plans = new Map<number, typeof rows[number]>();
+  for (const row of rows) if (!plans.has(row.lessonNo)) plans.set(row.lessonNo, row);
+  return plans;
+}
+
+async function activityGenerationScope(cls: ClassRow, mode: 'date' | 'semester') {
+  const settings = await planSettings(cls) || {};
+  const plans = await activityGenerationPlans(cls, settings);
+  const excludedDates = new Set<number>();
+  if (mode === 'date' && [...plans.values()].some(plan => plan.kind === '제외')) {
+    const dates = await queryAll<{ id: number; lesson_no: number }>(
+      "SELECT id,lesson_no FROM activity_dates WHERE class_id=? AND source_mode!='excel_deleted'", [cls.id]
+    );
+    for (const date of dates) if (plans.get(date.lesson_no)?.kind === '제외') excludedDates.add(date.id);
+  }
+  return { settings, plans, excludedDates };
+}
+
 router.post('/:classId/generate', async (req, res) => {
   let streamStarted = false;
   try {
     const cls = await classById(req.params.classId);
     if (!cls) return res.status(404).json({ error: '수업을 찾을 수 없습니다.' });
-    const llmSettings = await getLLMSettings();
     const mode = req.body.mode === 'semester' ? 'semester' : 'date';
     const requestedTargets = Array.isArray(req.body.targets) ? req.body.targets : [];
-    const targets = mode === 'semester'
+    const { settings: subjectSettings, plans, excludedDates } = await activityGenerationScope(cls, mode);
+    const requested: ActivityTarget[] = mode === 'semester'
       ? requestedTargets.map((item: any) => ({ student_id: Number(item.studentId) }))
       : requestedTargets.length
         ? requestedTargets.map((item: any) => ({ student_id: Number(item.studentId), activity_date_id: Number(item.activityDateId) }))
         : [];
+    const targets = requested.filter(target => !excludedDates.has(Number(target.activity_date_id)));
     if (!targets.length) return res.status(400).json({ error: '생성할 활동 기록 셀이 없습니다.' });
-    const subjectSettings = await planSettings(cls) || {};
+    const sources = mode === 'date' ? await preflightActivitySources(cls, targets, plans, subjectSettings.source_folder || '') : undefined;
+    const llmSettings = await getLLMSettings();
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -600,7 +673,7 @@ router.post('/:classId/generate', async (req, res) => {
         let parts: string[] = [];
         const attachments: any[] = [];
         if (mode === 'semester') {
-          const records = await queryAll<any>(
+          const records = (await queryAll<any>(
             `SELECT d.activity_date,d.lesson_no,d.progress,COALESCE(s.summary,'') AS summary,
                COALESCE(o.is_absent,0) AS is_absent,COALESCE(o.note,'') AS observation,
                COALESCE(r.plus_text,'') AS plus_text,COALESCE(r.minus_text,'') AS minus_text,COALESCE(r.interesting_text,'') AS interesting_text
@@ -610,7 +683,7 @@ router.post('/:classId/generate', async (req, res) => {
              LEFT JOIN activity_reflections r ON r.activity_date=d.activity_date AND r.student_id=?
              WHERE d.class_id=? AND d.source_mode!='excel_deleted' ORDER BY d.activity_date`,
             [student.id, student.id, student.id, cls.id]
-          );
+          )).filter(row => plans.get(Number(row.lesson_no))?.kind !== '제외');
           if (!records.some(row => row.summary || row.observation || row.is_absent || row.plus_text || row.minus_text || row.interesting_text)) throw new Error('종합할 활동 기록이 없습니다.');
           parts = [`[지시]\n${subjectSettings.comprehensive_prompt || '학생의 학기 전체 활동을 구체적 사실 중심으로 간결하게 종합한다. 학생 이름과 평가·점수는 쓰지 않는다.'}`,
             `[학기 활동 기록]\n${records.map(row => `${row.activity_date} ${row.lesson_no}차시 ${row.progress}\n활동: ${row.summary}\n관찰: ${row.is_absent ? '결석' : row.observation}\n성찰: Plus ${row.plus_text} / Minus ${row.minus_text} / Interesting ${row.interesting_text}`).join('\n\n')}`,
@@ -618,24 +691,16 @@ router.post('/:classId/generate', async (req, res) => {
         } else {
           const date = await queryOne<any>("SELECT * FROM activity_dates WHERE id=? AND class_id=? AND source_mode!='excel_deleted'", [activityDateId, cls.id]);
           if (!date) throw new Error('수업 날짜를 찾을 수 없습니다.');
-          let plan: any = await queryOne<any>('SELECT * FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=? AND lesson_no=? ORDER BY sort_order LIMIT 1', [cls.year, cls.semester, cls.grade, cls.subject, date.lesson_no]);
-          const excelPath = resolveStoredPath(subjectSettings.source_filepath || subjectSettings.excel_path || '');
-          if (!plan && subjectSettings.record_mode === 'excel' && excelPath) {
-            const excelPlan = (await WorkbookGateway.open(excelPath)).readPlans().find(item => item.lessonNo === Number(date.lesson_no));
-            if (excelPlan) plan = { kind: excelPlan.kind, content: excelPlan.content, prompt: excelPlan.prompt, source_files: excelPlan.sourceFiles };
-          }
+          const plan = plans.get(Number(date.lesson_no));
           const kindPrompt = plan?.kind === '실습' ? subjectSettings.practice_prompt : plan?.kind === '탐구' ? subjectSettings.inquiry_prompt : plan?.kind === '개념' ? subjectSettings.concept_prompt : subjectSettings.other_prompt;
           parts = [subjectSettings.common_prompt || '제출물에 있는 사실만 쓰고 학생 이름과 평가·점수는 쓰지 않는다.', kindPrompt || '', plan?.prompt ? `[차시 추가 요청]\n${plan.prompt}` : '', `[차시]\n${date.lesson_no}차시\n진도: ${date.progress}\n내용: ${plan?.content || ''}`].filter(Boolean);
           const files = await queryAll<any>('SELECT id,filename,filepath,mime_type FROM activity_files WHERE student_id=? AND activity_date_id=? ORDER BY uploaded_at,id', [student.id, activityDateId]);
           if (!files.length) throw new Error('학생 산출물이 없습니다.');
-          const artifacts: ArtifactRow[] = files.map(file => ({ id: file.id, filename: file.filename, filepath: file.filepath, mime_type: file.mime_type }));
-          const sourceFiles = String(plan?.source_files || '').split(',').map(value => value.trim()).filter(Boolean);
-          for (const [sourceIndex, filename] of sourceFiles.entries()) {
-            const filepath = findSourceFile(subjectSettings.source_folder || '', filename);
-            if (filepath) artifacts.unshift({ id: -(sourceIndex + 1), filename, filepath, mime_type: mimeType(filename) });
-            else parts.push(`[원본 파일 누락]\n${filename}`);
-          }
+          const originals = sources?.get(activityDateId)?.artifacts || [];
+          checkSourceArtifacts(originals, date.lesson_no);
+          const artifacts: ArtifactRow[] = [...originals, ...files.map(file => ({ id: file.id, filename: file.filename, filepath: file.filepath, mime_type: file.mime_type }))];
           const artifactPreparation = await prepareArtifactPromptContents(parts, artifacts, llmSettings);
+          checkSourceArtifacts(originals, date.lesson_no);
           if (!artifactPreparation.ok) throw new Error(artifactPreparation.error);
           attachments.push(...artifactPreparation.attachments);
           parts.push('학생 파일 전체를 바탕으로 이번 차시 활동을 요약한다. 다시 제출한 내용이 있으면 달라진 점을 먼저 쓴다.');
@@ -649,6 +714,7 @@ router.post('/:classId/generate', async (req, res) => {
         completed += 1;
         sendEvent({ type: 'progress', studentId: student.id, name: student.name, contentType: 'activity', domain, content: summary, completed, total: targets.length });
       } catch (error) {
+        if (error instanceof MissingActivitySourceError) throw error;
         if (controller.signal.aborted) break;
         completed += 1;
         sendEvent({ type: 'error', studentId: student.id, name: student.name, contentType: 'activity', domain, error: error instanceof Error ? error.message : String(error), completed, total: targets.length });
@@ -660,7 +726,7 @@ router.post('/:classId/generate', async (req, res) => {
     if (streamStarted) {
       res.write(`data: ${JSON.stringify({ type: 'fatal', error: error instanceof Error ? error.message : String(error) })}\n\n`);
       res.end();
-    } else res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    } else res.status(error instanceof MissingActivitySourceError ? 400 : 500).json({ error: error instanceof Error ? error.message : String(error) });
   }
 });
 
@@ -669,15 +735,14 @@ router.post('/:classId/batch', async (req, res) => {
   try {
     const cls = await classById(req.params.classId);
     if (!cls) return res.status(404).json({ error: '수업을 찾을 수 없습니다.' });
-    const llmSettings = await getLLMSettings();
-    if (llmSettings.provider !== 'anthropic') return res.status(400).json({ error: 'Claude 공급자에서만 배치 요청을 사용할 수 있습니다.' });
     const mode = req.body.mode === 'semester' ? 'semester' : 'date';
     const requestedTargets = Array.isArray(req.body.targets) ? req.body.targets : [];
-    const targets = mode === 'semester'
+    const { settings: subjectSettings, plans, excludedDates } = await activityGenerationScope(cls, mode);
+    const requested: ActivityTarget[] = mode === 'semester'
       ? requestedTargets.map((item: any) => ({ student_id: Number(item.studentId) }))
       : requestedTargets.length
         ? requestedTargets.map((item: any) => ({ student_id: Number(item.studentId), activity_date_id: Number(item.activityDateId) }))
-        : await queryAll<any>(
+        : await queryAll<ActivityTarget>(
             `SELECT DISTINCT f.student_id,f.activity_date_id FROM activity_files f
              JOIN class_students cs ON cs.id=f.student_id
              JOIN activity_dates d ON d.id=f.activity_date_id
@@ -685,6 +750,11 @@ router.post('/:classId/batch', async (req, res) => {
              WHERE cs.class_id=? AND d.source_mode!='excel_deleted' AND COALESCE(f.summarized_at,'')='' AND COALESCE(s.manually_edited,0)=0`,
             [cls.id]
           );
+    const targets = requested.filter(target => !excludedDates.has(Number(target.activity_date_id)));
+    if (!targets.length) return res.status(400).json({ error: '생성할 활동 기록 셀이 없습니다.' });
+    const sources = mode === 'date' ? await preflightActivitySources(cls, targets, plans, subjectSettings.source_folder || '') : undefined;
+    const llmSettings = await getLLMSettings();
+    if (llmSettings.provider !== 'anthropic') return res.status(400).json({ error: 'Claude 공급자에서만 배치 요청을 사용할 수 있습니다.' });
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -693,7 +763,6 @@ router.post('/:classId/batch', async (req, res) => {
     res.flushHeaders();
     streamStarted = true;
     const sendEvent = (event: Record<string, unknown>) => res.write(`data: ${JSON.stringify(event)}\n\n`);
-    const subjectSettings = await planSettings(cls) || {};
     const requests: AnthropicBatchRequest[] = [];
     const requestMeta: any[] = [];
     const immediateUpdates: Array<{
@@ -717,7 +786,7 @@ router.post('/:classId/batch', async (req, res) => {
         let artifacts: ArtifactRow[] = [];
         let fileIds: number[] = [];
         if (mode === 'semester') {
-        const records = await queryAll<any>(
+        const records = (await queryAll<any>(
           `SELECT d.activity_date,d.lesson_no,d.progress,COALESCE(s.summary,'') AS summary,
              COALESCE(o.is_absent,0) AS is_absent,COALESCE(o.note,'') AS observation,
              COALESCE(r.plus_text,'') AS plus_text,COALESCE(r.minus_text,'') AS minus_text,COALESCE(r.interesting_text,'') AS interesting_text
@@ -727,7 +796,7 @@ router.post('/:classId/batch', async (req, res) => {
            LEFT JOIN activity_reflections r ON r.activity_date=d.activity_date AND r.student_id=?
            WHERE d.class_id=? AND d.source_mode!='excel_deleted' ORDER BY d.activity_date`,
           [student.id, student.id, student.id, cls.id]
-        );
+        )).filter(row => plans.get(Number(row.lesson_no))?.kind !== '제외');
         if (!records.some(row => row.summary || row.observation || row.is_absent || row.plus_text || row.minus_text || row.interesting_text)) throw new Error('종합할 활동 기록이 없습니다.');
         parts = [`[지시]\n${subjectSettings.comprehensive_prompt || '학생의 학기 전체 활동 요약, 관찰, 성찰에서 반복되는 관심, 시도, 변화와 구체적 사실을 간결하게 종합한다. 학생 이름과 평가·점수는 쓰지 않는다.'}`,
           `[학기 활동 기록]\n${records.map(row => `${row.activity_date} ${row.lesson_no}차시 ${row.progress}\n활동: ${row.summary}\n관찰: ${row.is_absent ? '결석' : row.observation}\n성찰: Plus ${row.plus_text} / Minus ${row.minus_text} / Interesting ${row.interesting_text}`).join('\n\n')}`];
@@ -735,28 +804,17 @@ router.post('/:classId/batch', async (req, res) => {
         const dateId = Number(activityDateId);
         const date = await queryOne<any>("SELECT * FROM activity_dates WHERE id=? AND class_id=? AND source_mode!='excel_deleted'", [dateId, cls.id]);
         if (!date) throw new Error('수업 날짜를 찾을 수 없습니다.');
-        let plan: any = await queryOne<any>(
-          'SELECT * FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=? AND lesson_no=? ORDER BY sort_order LIMIT 1',
-          [cls.year, cls.semester, cls.grade, cls.subject, date.lesson_no]
-        );
-        const excelPath = resolveStoredPath(subjectSettings.source_filepath || subjectSettings.excel_path || '');
-        if (!plan && subjectSettings.record_mode === 'excel' && excelPath) {
-          const excelPlan = (await WorkbookGateway.open(excelPath)).readPlans().find(item => item.lessonNo === Number(date.lesson_no));
-          if (excelPlan) plan = { kind: excelPlan.kind, content: excelPlan.content, prompt: excelPlan.prompt, source_files: excelPlan.sourceFiles };
-        }
+        const plan = plans.get(Number(date.lesson_no));
         const kindPrompt = plan?.kind === '실습' ? subjectSettings.practice_prompt : plan?.kind === '탐구' ? subjectSettings.inquiry_prompt : plan?.kind === '개념' ? subjectSettings.concept_prompt : subjectSettings.other_prompt;
         parts = [subjectSettings.common_prompt || '제출물에 있는 사실만 쓴다. 학생 이름을 쓰지 않는다. 한국어로 쓴다.', kindPrompt || '', plan?.prompt ? `[차시 추가 요청]\n${plan.prompt}` : '', `[차시]\n${date.lesson_no}차시\n진도: ${date.progress}\n내용: ${plan?.content || ''}`].filter(Boolean);
         const files = await queryAll<any>('SELECT id,filename,filepath,mime_type FROM activity_files WHERE student_id=? AND activity_date_id=? ORDER BY uploaded_at,id', [student.id, dateId]);
         if (!files.length) throw new Error('학생 산출물이 없습니다.');
         fileIds = files.map(file => Number(file.id));
-        artifacts = files.map(file => ({ id: file.id, filename: file.filename, filepath: file.filepath, mime_type: file.mime_type }));
-        const sourceFiles = String(plan?.source_files || '').split(',').map(value => value.trim()).filter(Boolean);
-        for (const [sourceIndex, filename] of sourceFiles.entries()) {
-          const filepath = findSourceFile(subjectSettings.source_folder || '', filename);
-          if (filepath) artifacts.unshift({ id: -(sourceIndex + 1), filename, filepath, mime_type: mimeType(filename) });
-          else parts.push(`[원본 파일 누락]\n${filename}`);
-        }
+        const originals = sources?.get(dateId)?.artifacts || [];
+        checkSourceArtifacts(originals, date.lesson_no);
+        artifacts = [...originals, ...files.map(file => ({ id: file.id, filename: file.filename, filepath: file.filepath, mime_type: file.mime_type }))];
         const artifactPreparation = await prepareArtifactPromptContents(parts, artifacts, llmSettings);
+        checkSourceArtifacts(originals, date.lesson_no);
         if (!artifactPreparation.ok) throw new Error(artifactPreparation.error);
         (target as any)._attachments = artifactPreparation.attachments;
         }
@@ -768,6 +826,7 @@ router.post('/:classId/batch', async (req, res) => {
         }, mode === 'semester' ? 'activityComprehensive' : 'activity') });
         requestMeta.push({ customId, studentId: student.id, studentName: student.name, activityDateId, fileIds, mode });
       } catch (error) {
+        if (error instanceof MissingActivitySourceError) throw error;
         immediateUpdates.push({
           studentId: student.id,
           contentType: 'activity',
@@ -782,6 +841,7 @@ router.post('/:classId/batch', async (req, res) => {
     let providerBatchId = `local_activity_${Date.now()}`;
     let status = 'in_progress';
     if (requests.length) {
+      for (const { artifacts, lessonNo } of sources?.values() ?? []) checkSourceArtifacts(artifacts, lessonNo);
       const batch = await createAnthropicMessageBatch(llmSettings, requests);
       providerBatchId = batch.id;
       status = batch.processing_status || 'in_progress';
@@ -799,7 +859,7 @@ router.post('/:classId/batch', async (req, res) => {
       res.write(`data: ${JSON.stringify({ type: 'fatal', error: message })}\n\n`);
       res.end();
     } else {
-      res.status(500).json({ error: message });
+      res.status(error instanceof MissingActivitySourceError ? 400 : 500).json({ error: message });
     }
   }
 });

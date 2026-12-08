@@ -22,3 +22,9 @@ export function appendActivityFilename(existingFilenames: string[], candidate: s
     ? [...existingFilenames]
     : [...existingFilenames, candidate.normalize('NFC')];
 }
+export const ACTIVITY_KINDS = ['개념', '실습', '탐구', '기타', '제외'] as const;
+export type ActivityKind = typeof ACTIVITY_KINDS[number];
+
+export function normalizeActivityKind(value: unknown): ActivityKind {
+  return ACTIVITY_KINDS.find(kind => kind === value) ?? '기타';
+}

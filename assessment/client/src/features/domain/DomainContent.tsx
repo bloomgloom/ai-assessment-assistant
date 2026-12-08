@@ -461,7 +461,9 @@ export function DomainContent({
     return <LessonPlansPage embeddedSubject={selectedSubject} embeddedTab={embeddedLessonTab} />;
   }
 
-  const useFullHeightCriteriaLayout = !!selectedDomain && ['standards', 'scoring', 'records', 'comments'].includes(activeTab);
+  const useFullHeightCriteriaLayout = selectedDomain
+    ? ['standards', 'scoring', 'records'].includes(activeTab)
+    : activeTab === 'comments';
 
   return (
     <div className={`flex-1 min-h-0 px-6 pt-6 ${useFullHeightCriteriaLayout ? 'overflow-hidden pb-6' : 'overflow-auto pb-32 scrollbar-stable'}`}>
@@ -884,7 +886,7 @@ export function DomainContent({
         </Section>
       )}
 
-      {selectedDomain && activeTab === 'comments' && (
+      {!selectedDomain && activeTab === 'comments' && (
         <Section className="h-full min-h-0">
           <DomainCriteriaSplit
             left={(

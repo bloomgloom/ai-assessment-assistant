@@ -132,7 +132,11 @@ function isPendingClaudeBatchRequest(job: BatchJob) {
 
 async function readGenerationEvents(response: Response, onEvent: (event: any) => void) {
   if (!response.ok) {
-    const message = await response.text();
+    let message = await response.text();
+    try {
+      const data = JSON.parse(message);
+      if (typeof data?.error === 'string') message = data.error;
+    } catch { /* Non-JSON errors already contain display text. */ }
     throw new Error(message || `HTTP ${response.status}`);
   }
   const reader = response.body?.getReader();
@@ -508,8 +512,9 @@ export const useAiBatchStore = create<AiBatchState>((set, get) => ({
           ...pendingJob, id: batchId, completed: immediate.length, errorCount: errors,
           providerBatchIds: [batchId], message: `[${displayDomainName(domain)}] Claude 배치 제출 완료`,
         } : job) }));
-      } catch {
+      } catch (error) {
         set(state => ({ claudeBatchJobs: state.claudeBatchJobs.filter(job => job.id !== pendingJobId) }));
+        throw error;
       }
     }
     return submitted > 0;

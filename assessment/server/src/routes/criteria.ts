@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { queryAll, queryOne, execute, transaction } from '../services/db';
 import { ACHIEVEMENT_STANDARDS_DIR, EVALUATION_DOMAINS_DIR, TEMP_DIR, ensureDir } from '../services/storage';
@@ -29,8 +30,6 @@ function sourceUpload(dir: string) {
   });
 }
 
-const criteriaUpload = sourceUpload(CRITERIA_UPLOAD_DIR);
-const domainUpload = sourceUpload(DOMAIN_UPLOAD_DIR);
 const CONFIG_IMPORT_DIR = path.join(TEMP_DIR, 'criteria-import');
 ensureDir(CONFIG_IMPORT_DIR);
 const tempUpload = sourceUpload(CONFIG_IMPORT_DIR);
@@ -78,25 +77,20 @@ function findUploadedSourceFile(originalName: string, preferredDir: string): str
     basename.replace(/:/g, '/'),
   ]);
 
-  const dirs = [preferredDir, CRITERIA_UPLOAD_DIR, DOMAIN_UPLOAD_DIR]
-    .filter((dir, index, list) => list.indexOf(dir) === index);
-  for (const dir of dirs) {
-    for (const candidate of candidates) {
-      const direct = path.isAbsolute(candidate) ? candidate : path.join(dir, candidate);
-      if (fs.existsSync(direct)) return direct;
-    }
-
-    const files = fs.existsSync(dir) ? fs.readdirSync(dir).sort().reverse() : [];
-    const found = files.find((file) => {
-      const normalizedFile = file.normalize('NFC');
-      return [...candidates].some((candidate) => (
-        normalizedFile.endsWith(`_${candidate}`) ||
-        normalizedFile.endsWith(`_${candidate.replace(/\//g, ':')}`)
-      ));
-    });
-    if (found) return path.join(dir, found);
+  for (const candidate of candidates) {
+    const direct = path.resolve(preferredDir, candidate);
+    if (direct.startsWith(preferredDir + path.sep) && fs.existsSync(direct) && fs.statSync(direct).isFile()) return direct;
   }
-  return null;
+
+  const files = fs.existsSync(preferredDir) ? fs.readdirSync(preferredDir).sort().reverse() : [];
+  const found = files.find((file) => {
+    const normalizedFile = file.normalize('NFC');
+    return [...candidates].some((candidate) => (
+      normalizedFile.endsWith(`_${candidate}`) ||
+      normalizedFile.endsWith(`_${candidate.replace(/\//g, ':')}`)
+    ));
+  });
+  return found ? path.join(preferredDir, found) : null;
 }
 
 async function getStandardsSource(year: number, semester: number, grade: number, subject: string) {
@@ -135,6 +129,9 @@ router.get('/subjects', async (req: Request, res: Response) => {
       SELECT year, semester, grade, subject, 0 as class_id FROM subject_domains
       UNION ALL
       SELECT year, semester, grade, subject, 0 as class_id FROM custom_domains
+      ${req.query.includeStandards === 'true'
+        ? "UNION ALL SELECT year, semester, grade, subject, 0 as class_id FROM achievement_standards WHERE subject != ''"
+        : ''}
     )
     GROUP BY year, semester, grade, subject
     ORDER BY year ASC, semester, grade, subject
@@ -175,12 +172,15 @@ router.get('/subjects', async (req: Request, res: Response) => {
        WHERE year=? AND semester=? AND grade=? AND subject=?`,
       [sub.year, sub.semester, sub.grade, sub.subject]
     );
+    const standardsSource = req.query.includeStandards === 'true' &&
+      await getStandardsSource(sub.year, sub.semester, sub.grade, sub.subject);
     result.push({
       ...sub,
       fixedDomains,
       writtenDomains,
       customDomains,
       has_source: Number(hasSourceRow?.has_source ?? 0),
+      has_standards_source: standardsSource ? 1 : 0,
       has_lesson_source: lessonSource && (lessonSource.source_filename || lessonSource.source_filepath || lessonSource.excel_path) ? 1 : 0,
     });
   }
@@ -371,57 +371,44 @@ type CurriculumStandard = {
   levels: Array<{ level: string; description: string }>;
 };
 
-router.post('/standards/from-curriculum', async (req: Request, res: Response) => {
-  const year = Number(req.body?.year);
-  const semester = Number(req.body?.semester);
-  const grade = Number(req.body?.grade);
-  const subject = String(req.body?.subject || '').trim();
-  const credit = Number(req.body?.credit || 0);
-  if (!year || !semester || !grade || !subject) {
-    return res.status(400).json({ error: '학년도, 학기, 학년, 과목을 입력하세요.' });
-  }
+async function sortStandardsByCode(scope: Array<string | number>) {
+  await execute(`
+    WITH ordered AS (
+      SELECT id, ROW_NUMBER() OVER (ORDER BY code, level, id) - 1 AS position
+      FROM achievement_standards WHERE year=? AND semester=? AND grade=? AND subject=?
+    )
+    UPDATE achievement_standards SET sort_order = ordered.position
+    FROM ordered WHERE achievement_standards.id = ordered.id
+  `, scope);
+}
 
+async function seedMissingStandards(info: { year: number; semester: number; grade: number; subject: string; credit: number }) {
+  const { year, semester, grade, subject, credit } = info;
   const subjects = (informationCurriculumStandards as {
     subjects: Record<string, CurriculumStandard[]>;
   }).subjects;
-  const standards = subjects[subject];
-  if (!standards) {
-    return res.status(404).json({
-      error: '내장 성취 기준과 일치하는 과목이 없습니다. 현재 지원 과목: 정보, 인공지능 기초, 데이터 과학, 소프트웨어와 생활',
-    });
-  }
-
-  await transaction(async () => {
-    await execute(
-      'DELETE FROM achievement_standards WHERE year=? AND semester=? AND grade=? AND subject=?',
-      [year, semester, grade, subject]
-    );
-    let sortOrder = 0;
-    for (const standard of standards) {
-      for (const level of standard.levels) {
-        await execute(
-          `INSERT INTO achievement_standards(year, semester, grade, subject, credit, domain_name, code, content, level, description, sort_order, source_filename)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-          [
-            year,
-            semester,
-            grade,
-            subject,
-            credit,
-            standard.domainName,
-            standard.code.startsWith('[') ? standard.code : `[${standard.code}]`,
-            standard.content,
-            level.level,
-            level.description,
-            sortOrder++,
-            '',
-          ]
-        );
-      }
+  if (!Object.hasOwn(subjects, subject)) return 0;
+  const scope = [year, semester, grade, subject];
+  const existing = await queryOne(
+    'SELECT 1 FROM achievement_standards WHERE year=? AND semester=? AND grade=? AND subject=? AND (code != \'\' OR content != \'\') LIMIT 1',
+    scope
+  );
+  if (existing) return 0;
+  await execute('DELETE FROM achievement_standards WHERE year=? AND semester=? AND grade=? AND subject=?', scope);
+  let sortOrder = 0;
+  for (const standard of subjects[subject]) {
+    for (const level of standard.levels) {
+      await execute(
+        `INSERT INTO achievement_standards(year, semester, grade, subject, credit, domain_name, code, content, level, description, sort_order)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+        [...scope, credit, standard.domainName, standard.code.startsWith('[') ? standard.code : `[${standard.code}]`,
+          standard.content, level.level, level.description, sortOrder++]
+      );
     }
-  });
-  res.json({ year, semester, grade, subject, credit, standardsCount: standards.length });
-});
+  }
+  await sortStandardsByCode(scope);
+  return subjects[subject].length;
+}
 
 router.delete('/standards/scope', async (req: Request, res: Response) => {
   const year = Number(req.query.year);
@@ -488,6 +475,7 @@ router.delete('/domains/source-file', async (req: Request, res: Response) => {
   const grade = Number(req.query.grade);
   const subject = String(req.query.subject || '');
   const source = await getDomainsSource(year, semester, grade, subject);
+  const standardsSource = await getStandardsSource(year, semester, grade, subject);
   if (source?.source_filename) {
     const filepath = findUploadedSourceFile(source.source_filename, DOMAIN_UPLOAD_DIR);
     if (filepath) try { fs.unlinkSync(filepath); } catch {}
@@ -495,6 +483,10 @@ router.delete('/domains/source-file', async (req: Request, res: Response) => {
   await transaction(async () => {
     await execute(
       'DELETE FROM subject_domains WHERE year=? AND semester=? AND grade=? AND subject=?',
+      [year, semester, grade, subject]
+    );
+    await execute(
+      'DELETE FROM achievement_standards WHERE year=? AND semester=? AND grade=? AND subject=?',
       [year, semester, grade, subject]
     );
     await execute(
@@ -514,6 +506,10 @@ router.delete('/domains/source-file', async (req: Request, res: Response) => {
       [year, semester, grade, subject]
     );
   });
+  if (standardsSource?.source_filename) {
+    const filepath = findUploadedSourceFile(standardsSource.source_filename, CRITERIA_UPLOAD_DIR);
+    if (filepath) try { fs.unlinkSync(filepath); } catch {}
+  }
   await deleteAssignmentConfigsForScope({ year, semester, grade, subject });
   res.json({ ok: true });
 });
@@ -541,6 +537,7 @@ router.delete('/domains/scope', async (req: Request, res: Response) => {
       await execute(`DELETE FROM domain_eval WHERE ${where} AND domain_name=?`, [...args, domainName]);
       await execute(`DELETE FROM domain_ai_prompts WHERE ${where} AND domain_name=?`, [...args, domainName]);
     } else {
+      await execute(`DELETE FROM achievement_standards WHERE ${where}`, args);
       await execute(`DELETE FROM subject_domains WHERE ${where}`, args);
       await execute(`DELETE FROM custom_domains WHERE ${where}`, args);
       await execute(`DELETE FROM domain_comments WHERE ${where}`, args);
@@ -576,6 +573,9 @@ router.put('/domains/scope', async (req: Request, res: Response) => {
 
   await transaction(async () => {
     if (assignments.length) {
+      if (domainName === undefined) {
+        await execute(`UPDATE achievement_standards SET ${assignments.join(', ')} WHERE ${where}`, [...values, ...args]);
+      }
       await execute(`UPDATE subject_domains SET ${assignments.join(', ')} WHERE ${where}${domainName !== undefined ? ' AND name=?' : ''}`, [...values, ...args, ...(domainName !== undefined ? [domainName] : [])]);
       await execute(`UPDATE custom_domains SET ${assignments.join(', ')} WHERE ${where}${domainName !== undefined ? ' AND name=?' : ''}`, [...values, ...args, ...(domainName !== undefined ? [domainName] : [])]);
       await execute(`UPDATE domain_comments SET ${assignments.join(', ')} WHERE ${where}${domainName !== undefined ? ' AND domain_name=?' : ''}`, [...values, ...args, ...(domainName !== undefined ? [domainName] : [])]);
@@ -618,13 +618,48 @@ router.post('/domains/anchor', async (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-router.post('/domains/upload', domainUpload.single('file'), async (req: Request, res: Response) => {
+router.post('/domains/upload', tempUpload.single('file'), async (req: Request, res: Response) => {
   if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
   const originalName = decodeUploadFilename(req.file.originalname);
+  let savedPath: string | undefined;
+  const saveSource = (dir: string) => {
+    const target = path.join(dir, `${Date.now()}_${randomUUID()}_${path.basename(originalName)}`);
+    fs.copyFileSync(req.file!.path, target, fs.constants.COPYFILE_EXCL);
+    savedPath = target;
+  };
   try {
-    const parsed = await parseAreaManagementExcel(req.file.path);
-    // Only existing real domain rows should block a domain upload.
-    // Standards for the same subject can legitimately be uploaded separately.
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(req.file.path);
+    const sheet = workbook.worksheets[0];
+    if (sheet && cellText(sheet.getCell('C4').value).includes('성취평가기준 조회')) {
+      const parsed = await parseAchievementStandardsExcel(workbook);
+      const { year, semester, grade, subject, credit } = parsed.info;
+      if (!parsed.rows.length) return res.status(400).json({ error: '업로드할 성취 기준이 없습니다.' });
+      const scope = [year, semester, grade, subject];
+      if (!req.query.overwrite && await getStandardsSource(year, semester, grade, subject)) {
+        return res.status(409).json({ conflict: true, kind: 'standards', ...parsed.info });
+      }
+      saveSource(CRITERIA_UPLOAD_DIR);
+      await transaction(async () => {
+        await execute('DELETE FROM achievement_standards WHERE year=? AND semester=? AND grade=? AND subject=?', scope);
+        for (const row of parsed.rows) {
+          await execute(
+            `INSERT INTO achievement_standards(year, semester, grade, subject, credit, domain_name, code, content, level, description, sort_order, source_filename)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+            [...scope, credit, row.domainName, row.code, row.content, row.level, row.description, row.sortOrder, originalName]
+          );
+        }
+        await sortStandardsByCode(scope);
+      });
+      savedPath = undefined;
+      return res.json({ kind: 'standards', ...parsed.info, standardsCount: parsed.rows.length });
+    }
+
+    if (!sheet || !cellText(sheet.getCell('C3').value).includes('반영비율/만점')) {
+      return res.status(400).json({ error: '나이스에서 받은 성취평가기준 또는 반영비율/만점관리 파일을 선택하세요.' });
+    }
+    const parsed = await parseAreaManagementExcel(workbook);
+    if (!parsed.rows.length) return res.status(400).json({ error: '업로드할 평가 영역이 없습니다.' });
     if (!req.query.overwrite) {
       const existing = await queryOne(
         `SELECT 1 as found FROM subject_domains
@@ -634,12 +669,14 @@ router.post('/domains/upload', domainUpload.single('file'), async (req: Request,
       );
       if (existing) {
         return res.status(409).json({
-          conflict: true,
+          conflict: true, kind: 'domains',
           year: parsed.info.year, semester: parsed.info.semester,
           grade: parsed.info.grade, subject: parsed.info.subject,
         });
       }
     }
+    saveSource(DOMAIN_UPLOAD_DIR);
+    let seededStandardsCount = 0;
     await transaction(async () => {
       await execute(
         'DELETE FROM subject_domains WHERE year=? AND semester=? AND grade=? AND subject=?',
@@ -655,7 +692,9 @@ router.post('/domains/upload', domainUpload.single('file'), async (req: Request,
           ]
         );
       }
+      seededStandardsCount = await seedMissingStandards(parsed.info);
     });
+    savedPath = undefined;
     await pruneAssignmentConfigsForAssessmentScope(
       parsed.info.year,
       parsed.info.semester,
@@ -663,13 +702,18 @@ router.post('/domains/upload', domainUpload.single('file'), async (req: Request,
       parsed.info.subject
     );
     res.json({
+      kind: 'domains',
       ...parsed.info,
       credit: parsed.info.credit,
       totalCount: parsed.rows.length,
       reflectedPerformanceCount: parsed.rows.filter((row) => row.evalType === '수행' && row.reflected === 'O').length,
+      seededStandardsCount,
     });
   } catch (e: unknown) {
     res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+  } finally {
+    if (savedPath) fs.rmSync(savedPath, { force: true });
+    fs.rmSync(req.file.path, { force: true });
   }
 });
 
@@ -678,7 +722,7 @@ router.get('/standards', async (req: Request, res: Response) => {
   const rows = await queryAll(
     `SELECT * FROM achievement_standards
      WHERE year=? AND semester=? AND grade=? AND subject=?
-     ORDER BY domain_name, sort_order, id`,
+     ORDER BY code, level, id`,
     [Number(year), Number(semester), Number(grade), String(subject)]
   );
   res.json(rows);
@@ -700,62 +744,29 @@ router.post('/standards/anchor', async (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-router.post('/standards/upload', criteriaUpload.single('file'), async (req: Request, res: Response) => {
-  if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
-  const originalName = decodeUploadFilename(req.file.originalname);
-  try {
-    const parsed = await parseAchievementStandardsExcel(req.file.path);
-    if (!req.query.overwrite) {
-      const existing = await queryOne(
-        `SELECT 1 as found FROM achievement_standards
-         WHERE year=? AND semester=? AND grade=? AND subject=? AND sort_order >= 0
-         LIMIT 1`,
-        [parsed.info.year, parsed.info.semester, parsed.info.grade, parsed.info.subject]
-      );
-      if (existing) {
-        return res.status(409).json({
-          conflict: true,
-          year: parsed.info.year, semester: parsed.info.semester,
-          grade: parsed.info.grade, subject: parsed.info.subject,
-        });
-      }
-    }
-    await transaction(async () => {
-      await execute(
-        'DELETE FROM achievement_standards WHERE year=? AND semester=? AND grade=? AND subject=?',
-        [parsed.info.year, parsed.info.semester, parsed.info.grade, parsed.info.subject]
-      );
-      for (const row of parsed.rows) {
-        await execute(
-          `INSERT INTO achievement_standards(year, semester, grade, subject, credit, domain_name, code, content, level, description, sort_order, source_filename)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-          [
-            parsed.info.year, parsed.info.semester, parsed.info.grade, parsed.info.subject, parsed.info.credit,
-            row.domainName, row.code, row.content, row.level, row.description, row.sortOrder, originalName,
-          ]
-        );
-      }
-    });
-    res.json({ ...parsed.info, standardsCount: parsed.rows.length });
-  } catch (e: unknown) {
-    res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
-  }
-});
+type StandardsBackupRow = {
+  domain_name: string;
+  credit: number;
+  code: string;
+  content: string;
+  level: string;
+  description: string;
+  sort_order: number;
+};
 
 router.get('/standards-config/export', async (req: Request, res: Response) => {
   const year = Number(req.query.year);
   const semester = Number(req.query.semester);
   const grade = Number(req.query.grade);
   const subject = String(req.query.subject || '');
-  const domainName = String(req.query.domainName || '');
-
-  const rows = await queryAll<{ code: string; content: string; level: string; description: string; sort_order: number }>(
-    `SELECT code, content, level, description, sort_order
+  const rows = await queryAll<StandardsBackupRow>(
+    `SELECT domain_name, credit, code, content, level, description, sort_order
      FROM achievement_standards
-     WHERE year=? AND semester=? AND grade=? AND subject=? AND domain_name=?
-     ORDER BY sort_order, id`,
-    [year, semester, grade, subject, domainName]
+     WHERE year=? AND semester=? AND grade=? AND subject=?
+     ORDER BY code, level, id`,
+    [year, semester, grade, subject]
   );
+  if (!rows.length) return res.status(404).json({ error: '백업할 성취 기준을 찾을 수 없습니다.' });
 
   const wb = new ExcelJS.Workbook();
   const meta = wb.addWorksheet('기본정보');
@@ -764,30 +775,20 @@ router.get('/standards-config/export', async (req: Request, res: Response) => {
     ['학기', semester],
     ['학년', grade],
     ['과목', subject],
-    ['영역', domainName],
   ]);
 
   const sheet = wb.addWorksheet('성취기준');
-  sheet.addRow(['sort_order', 'code', 'content', 'level', 'description']);
-  rows.forEach((row, index) => {
-    sheet.addRow([row.sort_order ?? index, row.code, row.content, row.level, row.description]);
+  sheet.addRow(['domain_name', 'sort_order', 'code', 'content', 'level', 'description', 'credit']);
+  rows.forEach(row => {
+    sheet.addRow([row.domain_name, row.sort_order, row.code, row.content, row.level, row.description, row.credit]);
   });
 
-  for (const ws of wb.worksheets) {
-    ws.getRow(1).font = { bold: true };
-    ws.columns.forEach(col => {
-      const vals = (col.values as unknown[]).filter(v => v !== undefined && v !== null);
-      const maxLen = vals.length ? Math.max(...vals.map(v => String(v).length + 4)) : 14;
-      col.width = Math.max(14, Math.min(60, maxLen));
-      col.alignment = { vertical: 'top', wrapText: true };
-    });
-    ws.views = [{ state: 'frozen', ySplit: 1 }];
-  }
+  formatConfigWorkbook(wb);
 
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeDownloadName(treeBackupFilename({
-    year, semester, grade, subject, scope: domainName, compactScope: true, kind: '성취기준',
+    year, semester, grade, subject, menu: '평가영역관리',
   }))}`);
   res.send(buffer);
 });
@@ -812,46 +813,57 @@ router.post('/standards-config/upload', tempUpload.single('file'), async (req: R
     const semester = Number(meta['학기']);
     const grade = Number(meta['학년']);
     const subject = String(meta['과목'] || '').trim();
-    const domainName = String(meta['영역'] || '').trim();
-    if (!year || !semester || !grade || !subject || !domainName) {
-      return res.status(400).json({ error: '기본정보 시트에서 학년도, 학기, 학년, 과목, 영역을 찾을 수 없습니다.' });
+    if (![year, semester, grade].every(value => Number.isSafeInteger(value) && value > 0) || !subject) {
+      return res.status(400).json({ error: '기본정보 시트에서 유효한 학년도, 학기, 학년, 과목을 찾을 수 없습니다.' });
     }
 
     const sheet = wb.getWorksheet('성취기준');
     if (!sheet) return res.status(400).json({ error: '"성취기준" 시트를 찾을 수 없습니다.' });
     const h = headerMap(sheet.getRow(1));
-    const rows: { code: string; content: string; level: string; description: string; sort_order: number }[] = [];
+    if (meta['영역'] || !['domain_name', 'code', 'content', 'level', 'description', 'credit'].every(key => h[key])) {
+      return res.status(400).json({ error: '과목 전체 성취 기준 백업 파일이 필요합니다.' });
+    }
+    const rows: StandardsBackupRow[] = [];
     sheet.eachRow((row, rowNum) => {
       if (rowNum === 1) return;
       const code = cellText(row.getCell(h.code).value);
       const content = cellText(row.getCell(h.content).value);
       const level = cellText(row.getCell(h.level).value);
       const description = cellText(row.getCell(h.description).value);
-      if (!code && !content && !description) return;
+      const domainName = cellText(row.getCell(h.domain_name).value);
+      if (!domainName && !code && !content && !level && !description) return;
+      const credit = Number(cellText(row.getCell(h.credit).value));
+      if (!Number.isFinite(credit) || credit < 0) {
+        throw new Error(`성취기준 시트 ${rowNum}행의 학점이 올바르지 않습니다.`);
+      }
       rows.push({
-        sort_order: Number(cellText(row.getCell(h.sort_order).value)) || rows.length,
+        domain_name: domainName,
+        credit,
+        sort_order: rows.length,
         code,
         content,
         level,
         description,
       });
     });
+    if (!rows.length) return res.status(400).json({ error: '복원할 성취 기준이 없습니다.' });
 
     await transaction(async () => {
       await execute(
-        'DELETE FROM achievement_standards WHERE year=? AND semester=? AND grade=? AND subject=? AND domain_name=?',
-        [year, semester, grade, subject, domainName]
+        'DELETE FROM achievement_standards WHERE year=? AND semester=? AND grade=? AND subject=?',
+        [year, semester, grade, subject]
       );
-      for (const [index, row] of rows.entries()) {
+      for (const row of rows) {
         await execute(
           `INSERT INTO achievement_standards(year, semester, grade, subject, credit, domain_name, code, content, level, description, sort_order, source_filename)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-          [year, semester, grade, subject, 0, domainName, row.code, row.content, row.level, row.description, row.sort_order ?? index, '']
+          [year, semester, grade, subject, row.credit, row.domain_name, row.code, row.content, row.level, row.description, row.sort_order, '']
         );
       }
+      await sortStandardsByCode([year, semester, grade, subject]);
     });
 
-    res.json({ ok: true, year, semester, grade, subject, domain_name: domainName, standards: rows.length });
+    res.json({ ok: true, year, semester, grade, subject, standards: rows.length });
   } catch (e: unknown) {
     res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
   } finally {
@@ -1091,7 +1103,7 @@ router.get('/subject-config/export', async (req: Request, res: Response) => {
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeDownloadName(treeBackupFilename({
-    year, semester, grade, subject, kind: '평가영역',
+    year, semester, grade, subject, menu: '평가영역관리',
   }))}`);
   res.send(buffer);
 });
@@ -1322,7 +1334,7 @@ router.get('/domain-config/export', async (req: Request, res: Response) => {
   const safeDomain = domainName === '__SUBJECT_COMPREHENSIVE__' ? '세특' : domainName;
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeDownloadName(treeBackupFilename({
-    year, semester, grade, subject, scope: safeDomain, compactScope: true, kind: '평가기준',
+    year, semester, grade, subject, scope: safeDomain, menu: '평가영역관리',
   }))}`);
   res.send(buffer);
 });

@@ -1,7 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { criteriaApi, aiApi, assignmentConfigsApi } from '../../lib/api';
-import { saveBlob } from '../../lib/desktopFiles';
-import { downloadFilename, treeBackupFilename } from '../../lib/backupFilename';
 import { parseFirstJson } from '../../lib/json';
 import { useAiAction } from '../../hooks/useAiAction';
 import {
@@ -100,10 +98,8 @@ export function useDomainController() {
   const [standardRefs, setStandardRefs] = useState<StandardRef[]>([]);
   const [achievementStandards, setAchievementStandards] = useState<any[]>([]);
   const [saving, setSaving] = useState(false);
-  const [uploadingConfig, setUploadingConfig] = useState(false);
   const [showGuide, setShowGuide] = useState(() => localStorage.getItem(DOMAIN_GUIDE_KEY) !== '1');
   const domainsFileRef = useRef<HTMLInputElement>(null);
-  const configFileRef = useRef<HTMLInputElement>(null);
   const assignmentGuideFileRef = useRef<HTMLInputElement>(null);
   const assignmentResourceFileRef = useRef<HTMLInputElement>(null);
 
@@ -134,6 +130,7 @@ export function useDomainController() {
   const [generatingEval, setGeneratingEval] = useState(false);
   const [generatingComments, setGeneratingComments] = useState(false);
   const [activeTab, setActiveTab] = useState<DomainTab>('standards');
+  const [backupRevision, setBackupRevision] = useState(0);
   const [assignmentConfig, setAssignmentConfig] = useState<AssignmentConfig | null>(null);
   const [assignmentResources, setAssignmentResources] = useState<AssignmentResource[]>([]);
   const [assignmentClasses, setAssignmentClasses] = useState<AssignmentClassSnapshot[]>([]);
@@ -161,13 +158,13 @@ export function useDomainController() {
   }, [isDirty]);
 
   const loadSubjects = useCallback(async () => {
-    const r = await criteriaApi.getSubjects();
+    const r = await criteriaApi.getSubjects(true);
     setSubjects(r.data);
     return r.data as SubjectItem[];
   }, []);
   const domainsUpload = useDomainDomainsUpload({
     inputRef: domainsFileRef,
-    reloadSubjects: async () => { await loadSubjects(); },
+    onUploaded: reloadAndSelectSubject,
   });
 
   useEffect(() => { loadSubjects(); }, [loadSubjects]);
@@ -317,18 +314,39 @@ export function useDomainController() {
     localStorage.setItem(DOMAIN_SELECTION_KEY, JSON.stringify(domainSelectionPayload(sub, domain)));
   }, [loadCriteria]);
 
-  const handleSelectSubject = useCallback(async (sub: SubjectItem) => {
+  const handleSelectSubject = useCallback(async (sub: SubjectItem, tab: DomainTab = 'subject-standards') => {
     if (useRecordsUnsavedStore.getState().hasUnsavedChanges && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) return;
     setSelectedSubject(sub);
     setSelectedDomain(null);
     setIsCustomDomain(true);
     setCommentsChecked(new Set());
-    setActiveTab('ratio');
+    setAllSubjectDomains([]);
+    setActiveTab(tab);
     loadCriteria(sub, SUBJECT_COMPREHENSIVE_DOMAIN, true);
     const dr = await criteriaApi.getSubjectDomains(sub.year, sub.semester, sub.grade, sub.subject);
     setAllSubjectDomains(dr.data);
     localStorage.setItem(DOMAIN_SELECTION_KEY, JSON.stringify(domainSelectionPayload(sub, null)));
   }, [loadCriteria]);
+
+  async function reloadAndSelectSubject(target: Pick<SubjectItem, 'year' | 'semester' | 'grade' | 'subject'>) {
+    const loaded = await loadSubjects();
+    const subject = loaded.find(item => item.year === target.year && item.semester === target.semester &&
+      item.grade === target.grade && item.subject === target.subject);
+    if (subject) await handleSelectSubject(subject);
+  }
+
+  async function reloadBackupScope(target: Pick<SubjectItem, 'year' | 'semester' | 'grade' | 'subject'> & { domain: string }) {
+    const loaded = await loadSubjects();
+    const subject = loaded.find(item => item.year === target.year && item.semester === target.semester &&
+      item.grade === target.grade && item.subject === target.subject);
+    if (!subject) return;
+    if (target.domain) {
+      handleSelectDomain(subject, target.domain, subject.customDomains.some(item => item.name === target.domain));
+    } else {
+      await handleSelectSubject(subject, selectedSubject && !selectedDomain ? activeTab : 'subject-standards');
+    }
+    setBackupRevision(value => value + 1);
+  }
 
   useEffect(() => {
     if (!selectedSubject || subjects.length === 0) return;
@@ -597,119 +615,6 @@ export function useDomainController() {
     await saveAssignmentConfig();
     await assignmentConfigsApi.deleteResource(id);
     if (selectedSubject && selectedDomain) await loadAssignment(selectedSubject, selectedDomain, false);
-  };
-
-  const handleDownloadConfig = async () => {
-    if (!selectedSubject) return;
-    try {
-      const r = selectedDomain
-        ? await criteriaApi.exportDomainConfig(
-          selectedSubject.year,
-          selectedSubject.semester,
-          selectedSubject.grade,
-          selectedSubject.subject,
-          selectedDomain
-        )
-        : await criteriaApi.exportSubjectConfig(
-          selectedSubject.year,
-          selectedSubject.semester,
-          selectedSubject.grade,
-          selectedSubject.subject
-        );
-      await saveBlob(
-        downloadFilename(
-          r.headers['content-disposition'] || '',
-          selectedDomain
-            ? treeBackupFilename({ ...selectedSubject, scope: selectedDomain, compactScope: true, kind: '평가기준' })
-            : treeBackupFilename({ ...selectedSubject, kind: '평가영역' })
-        ),
-        r.data
-      );
-    } catch {
-      alert('기준 다운로드 실패');
-    }
-  };
-
-  const handleUploadConfig = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files?.length) return;
-    const file = e.target.files[0];
-    const domainName = selectedSubject ? selectedDomain || SUBJECT_COMPREHENSIVE_DOMAIN : SUBJECT_COMPREHENSIVE_DOMAIN;
-    const confirmMessage = selectedSubject && !selectedDomain
-      ? '현재 과목의 평가 영역 목록을 업로드한 엑셀 내용으로 덮어씁니다. 계속하시겠습니까?'
-      : selectedSubject
-        ? '현재 영역의 기준과 세특 기준을 업로드한 엑셀 내용으로 덮어씁니다. 계속하시겠습니까?'
-      : '엑셀 파일의 기본정보에 있는 과목/영역으로 작업 내용을 업로드합니다. 계속하시겠습니까?';
-    if (!confirm(confirmMessage)) {
-      e.target.value = '';
-      return;
-    }
-    setUploadingConfig(true);
-    try {
-      const r = selectedSubject && !selectedDomain
-        ? await criteriaApi.importSubjectConfig(
-          selectedSubject.year,
-          selectedSubject.semester,
-          selectedSubject.grade,
-          selectedSubject.subject,
-          file
-        )
-        : selectedSubject
-          ? await criteriaApi.importDomainConfig(
-          selectedSubject.year,
-          selectedSubject.semester,
-          selectedSubject.grade,
-          selectedSubject.subject,
-          domainName,
-          file
-        )
-          : await criteriaApi.importDomainConfigFile(file);
-      const imported = r.data as {
-        kind?: 'subject' | 'domain';
-        year: number;
-        semester: number;
-        grade: number;
-        subject: string;
-        domainName?: string;
-        domains?: number;
-        standards?: number;
-        eval?: number;
-        comments?: number;
-        comprehensive?: number;
-        prompts?: number;
-      };
-      const refreshedSubjects = await loadSubjects();
-      const targetSubject = refreshedSubjects.find(sub =>
-        sub.year === imported.year &&
-        sub.semester === imported.semester &&
-        sub.grade === imported.grade &&
-        sub.subject === imported.subject
-      );
-      if (targetSubject) {
-        if (imported.kind === 'subject') {
-          await handleSelectSubject(targetSubject);
-        } else {
-          const importedDomain = imported.domainName || domainName;
-          if (importedDomain === SUBJECT_COMPREHENSIVE_DOMAIN) {
-            await handleSelectSubject(targetSubject);
-          } else {
-            const custom = targetSubject.customDomains.some(d => d.name === importedDomain);
-            handleSelectDomain(targetSubject, importedDomain, custom);
-          }
-        }
-      } else if (selectedSubject) {
-        await loadCriteria(selectedSubject, domainName, isCustomDomain || !selectedDomain);
-      }
-      if (imported.kind === 'subject') {
-        alert(`업로드 완료: 평가 영역 ${imported.domains ?? 0}개, AI 요청 ${imported.prompts ?? 0}개`);
-      } else {
-        alert(`업로드 완료: 성취 기준 ${imported.standards ?? 0}개, 채점 기준 ${imported.eval ?? 0}개, 기록 기준 ${imported.comments ?? 0}개, 세특 기준 ${imported.comprehensive ?? 0}개, AI 요청 ${imported.prompts ?? 0}개`);
-      }
-    } catch (err: any) {
-      alert(`기준 업로드 실패: ${err?.response?.data?.error || err.message || String(err)}`);
-    } finally {
-      setUploadingConfig(false);
-      if (configFileRef.current) configFileRef.current.value = '';
-    }
   };
 
   const domainTree = useDomainTree({
@@ -1425,22 +1330,20 @@ export function useDomainController() {
     activeTab,
     setActiveTab,
     domainsFileRef,
-    configFileRef,
     assignmentGuideFileRef,
     assignmentResourceFileRef,
     uploadingDomains: domainsUpload.uploading,
-    uploadingConfig,
     uploadMessage: domainsUpload.message,
     uploadError: domainsUpload.error,
     showGuide,
     hideGuide,
     domainTree,
     reloadSubjects: loadSubjects,
+    reloadBackupScope,
+    backupRevision,
     saving,
     handleSave,
     handleDomainsUpload: domainsUpload.handleUpload,
-    handleUploadConfig,
-    handleDownloadConfig,
     subjectDomainsMetaPrompt,
     setSubjectDomainsMetaPrompt,
     generatingSubjectDomains,

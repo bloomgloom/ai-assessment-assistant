@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { ACTIVITY_KINDS, normalizeActivityKind, type ActivityKind } from './activityRules';
 
 export interface LessonPlanRow {
   id: string;
@@ -6,7 +7,7 @@ export interface LessonPlanRow {
   progress: string;
   content: string;
   memo: string;
-  kind: '개념' | '실습' | '탐구' | '기타';
+  kind: ActivityKind;
   sourceFiles: string;
   prompt: string;
 }
@@ -112,7 +113,7 @@ export class WorkbookGateway {
       const lessonNo = Math.trunc(number(row.getCell(headerMap.get('차시')!)));
       if (!lessonNo) continue;
       const kindRaw = text(row.getCell(headerMap.get('종류')!));
-      const kind = ['개념', '실습', '탐구', '기타'].includes(kindRaw) ? kindRaw as LessonPlanRow['kind'] : '기타';
+      const kind = normalizeActivityKind(kindRaw);
       rows.push({
         id: `excel:${rowNumber}`,
         lessonNo,
@@ -245,6 +246,13 @@ export class WorkbookGateway {
     });
     const headerFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9D9D9' }, bgColor: { argb: 'FFFFFFFF' } };
     sheet.getRow(1).eachCell(cell => { cell.fill = headerFill; });
+    for (let row = 2; row <= Math.max(2, sheet.rowCount); row += 1) {
+      sheet.getCell(row, 5).dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: [`"${ACTIVITY_KINDS.join(',')}"`],
+      };
+    }
   }
 
   private static formatClassroomSheet(sheet: ExcelJS.Worksheet, lastColumn: number, studentCount: number) {

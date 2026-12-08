@@ -1,4 +1,4 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode, useId, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
@@ -26,7 +26,7 @@ export interface TreeNodeLike<TNode> {
   room?: string;
 }
 
-export type TreeEditingItem = { key: string; value: string };
+export type TreeEditingItem = { key: string; value: string; error?: string };
 
 interface TreeNodeViewProps<TNode extends TreeNodeLike<TNode>> {
   node: TNode;
@@ -145,6 +145,8 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
   const [localOpen, setLocalOpen] = useState(true);
   const open = openKey && openStates ? (openStates[openKey] ?? true) : localOpen;
   const isEditing = !!editing && editing.key === getKey(node);
+  const editError = isEditing ? editing.error : undefined;
+  const editErrorId = useId();
   const isSelected = selected?.(node) ?? false;
   const isClickable = clickable?.(node) ?? false;
   const paddingLeft = `${8 + depth * 14}px`;
@@ -166,6 +168,8 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
     <input
       className="input h-6 flex-1 px-1.5 py-0 text-xs"
       value={editing.value}
+      aria-invalid={editError ? true : undefined}
+      aria-describedby={editError ? editErrorId : undefined}
       autoFocus
       onChange={(event) => onEditChange?.(event.target.value)}
       onClick={(event) => event.stopPropagation()}
@@ -179,7 +183,7 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
           onEditCancel?.();
         }
       }}
-      onBlur={onEditCommit}
+      onBlur={editError ? undefined : onEditCommit}
     />
   ) : (
     <span className="flex-1 truncate">{node.label}</span>
@@ -225,6 +229,11 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
           )}
         </div>
       </div>
+      {editError && (
+        <p id={editErrorId} role="alert" className="py-1 pr-2 text-xs text-red-700" style={{ paddingLeft }}>
+          {editError}
+        </p>
+      )}
       {open && children.map((child, index) => (
         <TreeNodeView
           key={getKey(child) || index}

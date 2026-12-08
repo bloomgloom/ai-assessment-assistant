@@ -26,7 +26,7 @@ import { useRecordsUnsavedStore } from '../stores/recordsUnsavedStore';
 interface ActivityDate { id: number; activity_date: string; lesson_no: number; progress: string; journal: string; source_mode: string; pending_file_count: number; updated_at?: string }
 interface ActivityFile { id: number; filename: string; summarized_at: string }
 interface StudentRow { id: number; student_num: number; name: string; summary: string; saved_summary: string; manually_edited?: number; is_absent: number; observation: string; topic: string; plus_text: string; minus_text: string; interesting_text: string; semester_summary?: string; files: ActivityFile[] }
-interface PlanRow { lessonNo: number; progress: string }
+interface PlanRow { lessonNo: number; progress: string; kind: string }
 interface PendingActivityImport { file?: File; folderPath?: string; selectedDate: string; allowDateFolders: boolean }
 type ActivityView = 'activity' | 'observation' | 'reflection' | 'comprehensive';
 const scopeOf = (item: ClassItem): AcademicSubjectScope => ({ year: item.year, semester: item.semester, grade: item.grade, subject: item.subject });
@@ -54,6 +54,7 @@ export default function ActivityPage() {
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<number>>(new Set());
   const [settings, setSettings] = useState<any>(null);
   const [planRows, setPlanRows] = useState<PlanRow[]>([]);
+  const [planLinkError, setPlanLinkError] = useState<{ classId: number; message: string }>();
   const [linkedSubjects, setLinkedSubjects] = useState<Record<string, boolean>>({});
   const [uploadingCell, setUploadingCell] = useState('');
   const [showBatchResults, setShowBatchResults] = useState(false);
@@ -97,6 +98,7 @@ export default function ActivityPage() {
     if (activeClassIdRef.current !== item.id) return;
     setSettings(data.settings);
     setPlanRows((data.rows || []) as PlanRow[]);
+    setPlanLinkError(data.linkError ? { classId: item.id, message: data.linkError } : undefined);
   };
   const loadDates = async (targetClassId = classId) => {
     if (!targetClassId) return [] as ActivityDate[];
@@ -455,10 +457,10 @@ export default function ActivityPage() {
   const downloadBackup = async () => {
     if (!selectedClass) return;
     try {
-      const response = await lessonPlansApi.exportBackup(scopeOf(selectedClass));
+      const response = await lessonPlansApi.exportBackup(scopeOf(selectedClass), selectedClass.room);
       await saveBlob(downloadFilename(
         response.headers['content-disposition'] || '',
-        treeBackupFilename({ ...selectedClass, kind: '수업계획' })
+        treeBackupFilename({ ...selectedClass, scope: selectedClass.room, menu: '활동기록관리' })
       ), response.data);
     } catch (error: any) { alert(error?.response?.data?.error || '백업 다운로드에 실패했습니다.'); }
   };
@@ -468,6 +470,8 @@ export default function ActivityPage() {
     const targetStudentIds = selectedStudentIds.size ? [...selectedStudentIds] : students.map(student => student.id);
     const targetSet = new Set(targetStudentIds);
     const requests: ActivityGenerationRequest[] = [];
+    const isExcluded = (date: ActivityDate) => planRows.find(plan => plan.lessonNo === date.lesson_no)?.kind === '제외';
+    const excludedDateIds = new Set(dates.filter(isExcluded).map(date => date.id));
     if (views.has('activity')) {
       const selectedDateRows = selectedDateRow ? (tables[String(selectedDateRow.id)] || []) : [];
       const targets = selectedDateRow
@@ -477,10 +481,13 @@ export default function ActivityPage() {
         : Object.entries(tables).flatMap(([dateId, rows]) => rows
           .filter(row => targetSet.has(row.id) && !row.manually_edited && row.files?.some(file => !file.summarized_at))
           .map(row => ({ studentId: row.id, activityDateId: Number(dateId) })));
-      if (targets.length) requests.push({ mode: 'date', targets });
+      const eligibleTargets = targets.filter(target => !excludedDateIds.has(target.activityDateId));
+      if (eligibleTargets.length) requests.push({ mode: 'date', targets: eligibleTargets });
     }
     if (views.has('comprehensive')) requests.push({ mode: 'semester', targets: targetStudentIds.map(studentId => ({ studentId })) });
-    if (!requests.length || !requests.some(request => request.targets.length)) return alert('요청할 활동 기록이 없습니다.');
+    if (!requests.length || !requests.some(request => request.targets.length)) {
+      return alert(selectedDateRow && isExcluded(selectedDateRow) ? '이 차시는 제외로 설정되어 AI 요약을 요청하지 않습니다.' : '요청할 활동 기록이 없습니다.');
+    }
     const hasLockedTarget = requests.some(request => request.targets.some(target =>
       isAiCellLocked(classId, target.studentId, 'activity', request.mode === 'semester' ? '__ACTIVITY_SEMESTER__' : String(target.activityDateId || ''))
     ));
@@ -492,8 +499,15 @@ export default function ActivityPage() {
       classLabel: `${selectedClass.year}학년도 ${selectedClass.semester}학기 ${selectedClass.grade}학년 ${selectedClass.subject} ${selectedClass.room}`,
       requests,
     };
-    const submitted = requestMode === 'batch' ? await startActivityClaudeBatch(args) : await startActivityBatch(args);
-    if (!submitted && requestMode === 'batch') alert('배치 요청에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+    if (requestMode === 'batch') {
+      try {
+        if (!await startActivityClaudeBatch(args)) alert('배치 요청에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+      } catch (error) {
+        alert(error instanceof Error ? error.message : '배치 요청에 실패했습니다.');
+      }
+    } else {
+      await startActivityBatch(args);
+    }
   };
   const receiveBatchResult = async (job: ClaudeBatchResultJob) => {
     setReceivingBatchId(job.id);
@@ -677,6 +691,9 @@ export default function ActivityPage() {
   };
 
   return <PageLayout<RecordsTreeNode> sidebar={sidebar} header={{ leading, actions: <PageHeaderActions actions={headerActions}/> }}>
+    {selectedClass && planLinkError?.classId === selectedClass.id && (
+      <p role="alert" className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{planLinkError.message}</p>
+    )}
     <div className="flex-1 overflow-auto scrollbar-stable bg-white pb-32">
       {!selectedClass ? <div className="flex h-full items-center justify-center text-gray-400">왼쪽에서 강의실을 선택하세요.</div> : hasDateViews && !dates.length ? <div className="flex h-full flex-col items-center justify-center gap-3 text-gray-400"><span>표시할 수업이 없습니다.</span>{!excelMode && <button type="button" className="btn-secondary" onClick={() => insertDate(0)}><Plus size={14}/> 수업 추가</button>}</div> : <div className="w-max pr-32"><table ref={tableRef} className="records-table border-collapse text-left text-sm" style={{ tableLayout: 'fixed', width: tableTotalWidth, minWidth: tableTotalWidth }}>
         <colgroup>{tableColumnWidths.map((width, index) => <col key={index} style={{ width, minWidth: width }}/>)}</colgroup>

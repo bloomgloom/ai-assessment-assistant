@@ -54,6 +54,7 @@ interface UseAcademicTreeControllerOptions<TSubject> {
   updateScope?: (node: AcademicTreeNode<TSubject>, patch: AcademicTreeScopePatch) => Promise<unknown> | unknown;
   onAfterCommit?: (event: { mode: AcademicTreeCommitMode; node: AcademicTreeNode<TSubject> }) => Promise<void> | void;
   getCommitErrorMessage?: (error: unknown, node: AcademicTreeNode<TSubject>, mode: AcademicTreeCommitMode) => string | undefined;
+  inlineCommitErrors?: boolean;
   subjectDownloadAction?: AcademicTreeSubjectDownloadAction<TSubject>;
   actions?: (node: AcademicTreeNode<TSubject>) => AcademicTreeAction<TSubject>[];
 }
@@ -76,6 +77,7 @@ export function useAcademicTreeController<TSubject>({
   updateScope,
   onAfterCommit,
   getCommitErrorMessage,
+  inlineCommitErrors = false,
   subjectDownloadAction,
   actions,
 }: UseAcademicTreeControllerOptions<TSubject>) {
@@ -110,27 +112,22 @@ export function useAcademicTreeController<TSubject>({
       return true;
     }
 
-    try {
-      if (node.kind === 'domain') {
-        if (!createDomain) return false;
-        await createDomain(node, trimmed);
+    if (node.kind === 'domain') {
+      if (!createDomain) return false;
+      await createDomain(node, trimmed);
+    } else {
+      const scope = createAcademicTreeAnchorScope(node, trimmed);
+      if (!scope) return false;
+      if (node.kind === 'subject' && createSubject) {
+        await createSubject(scope, node);
       } else {
-        const scope = createAcademicTreeAnchorScope(node, trimmed);
-        if (!scope) return false;
-        if (node.kind === 'subject' && createSubject) {
-          await createSubject(scope, node);
-        } else {
-          if (!createAnchor) return false;
-          await createAnchor(scope, node);
-        }
+        if (!createAnchor) return false;
+        await createAnchor(scope, node);
       }
-      removeDraftSubtree(node.key);
-      await onAfterCommit?.({ mode: 'add', node });
-      return true;
-    } catch (error) {
-      alert(commitErrorMessage(error, node, 'add'));
-      return false;
     }
+    removeDraftSubtree(node.key);
+    await onAfterCommit?.({ mode: 'add', node });
+    return true;
   };
 
   const commitEditNode = async (node: AcademicTreeNode<TSubject>, value: string): Promise<boolean> => {
@@ -141,14 +138,9 @@ export function useAcademicTreeController<TSubject>({
     const patch = createAcademicTreeScopePatch(node, trimmed);
     if (!patch || !updateScope) return false;
 
-    try {
-      await updateScope(node, patch);
-      await onAfterCommit?.({ mode: 'edit', node });
-      return true;
-    } catch (error) {
-      alert(commitErrorMessage(error, node, 'edit'));
-      return false;
-    }
+    await updateScope(node, patch);
+    await onAfterCommit?.({ mode: 'edit', node });
+    return true;
   };
 
   const commitEditing = async () => {
@@ -161,11 +153,20 @@ export function useAcademicTreeController<TSubject>({
         setEditing(null);
         return;
       }
-      const ok = current.mode === 'add'
-        ? await commitAddNode(node, current.value)
-        : await commitEditNode(node, current.value);
-      if (ok !== false) setEditing(null);
-      else setEditing(current);
+      try {
+        const ok = current.mode === 'add'
+          ? await commitAddNode(node, current.value)
+          : await commitEditNode(node, current.value);
+        if (ok !== false) setEditing(null);
+      } catch (error) {
+        const mode = node.isDraft ? 'add' : current.mode;
+        const message = commitErrorMessage(error, node, mode);
+        if (inlineCommitErrors) {
+          setEditing(latest => latest === current ? { ...current, error: message } : latest);
+        } else {
+          alert(message);
+        }
+      }
     } finally {
       committingRef.current = false;
     }
@@ -229,7 +230,7 @@ export function useAcademicTreeController<TSubject>({
       actions: nodeActions,
       openStates,
       onToggleOpen: toggleNodeOpen,
-      onEditChange: (value: string) => setEditing(prev => prev ? { ...prev, value } : prev),
+      onEditChange: (value: string) => setEditing(prev => prev ? { ...prev, value, error: undefined } : prev),
       onEditCommit: commitEditing,
       onEditCancel: cancelEditing,
     },
