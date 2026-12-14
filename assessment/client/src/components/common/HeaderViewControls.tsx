@@ -1,6 +1,6 @@
 import { ReactNode, SelectHTMLAttributes, useRef, useState } from 'react';
-import { Upload } from 'lucide-react';
 import { hasDesktopFileDialogs, openDirectory, openFiles } from '../../lib/desktopFiles';
+import { headerActionClassName, headerActionIcon } from './PageHeaderActions';
 
 export interface HeaderViewOption<T extends string> {
   value: T;
@@ -27,7 +27,7 @@ export function ExecutionModeMenu({ label, onImmediate, onBatch, disabled, batch
     window.setTimeout(action, 0);
   };
   return <div className="group relative h-9" onMouseLeave={() => setClosed(false)}>
-    <button type="button" className="btn-rainbow h-9 px-4 text-sm" disabled={disabled} aria-haspopup="menu" title={`${label} 방식 선택`} onFocus={() => setClosed(false)}>{label}</button>
+    <button type="button" className={headerActionClassName('execute', true)} disabled={disabled} aria-haspopup="menu" title={`${label} 방식 선택`} onFocus={() => setClosed(false)}>{label}</button>
     <div className={`absolute right-0 top-[calc(100%-1px)] z-50 min-w-full pt-1 transition-opacity ${closed ? 'invisible opacity-0' : 'invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100'}`} role="menu">
       <div className="flex flex-col overflow-hidden rounded-md border border-gray-200 bg-white py-1 shadow-lg">
         <button type="button" className="whitespace-nowrap px-4 py-2 text-center text-xs text-gray-700 hover:bg-blue-50 hover:text-blue-700 disabled:text-gray-300" onClick={event => run(event, onImmediate)} disabled={disabled} title={immediateTitle} role="menuitem">즉시</button>
@@ -74,8 +74,8 @@ export function HeaderImportMenu({
   };
 
   return <div className="group relative h-9" onMouseLeave={() => setClosed(false)}>
-    <button type="button" className="btn-secondary h-9 border-blue-300 p-2 text-blue-600 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700" disabled={disabled || loading} aria-haspopup="menu" title={loading ? '업로드 중...' : '산출물 업로드'} aria-label={loading ? '업로드 중' : '산출물 업로드'} onFocus={() => setClosed(false)}>
-      <Upload size={14}/>{label}
+    <button type="button" className={headerActionClassName('upload', Boolean(label))} disabled={disabled || loading} aria-haspopup="menu" title={loading ? '업로드 중...' : '산출물 업로드'} aria-label={loading ? '업로드 중' : '산출물 업로드'} onFocus={() => setClosed(false)}>
+      {headerActionIcon('upload')}{label}
     </button>
     <div className={`absolute right-0 top-[calc(100%-1px)] z-50 min-w-full pt-1 transition-opacity ${closed ? 'invisible opacity-0' : 'invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100'}`} role="menu">
       <div className="flex flex-col overflow-hidden rounded-md border border-gray-200 bg-white py-1 shadow-lg">

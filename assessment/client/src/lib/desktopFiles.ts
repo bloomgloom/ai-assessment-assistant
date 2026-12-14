@@ -1,3 +1,5 @@
+import { downloadFilename } from './backupFilename';
+
 export function hasDesktopFileDialogs() {
   return Boolean(window.assessmentDesktop?.saveFile && window.assessmentDesktop?.openFiles);
 }
@@ -18,19 +20,6 @@ export async function saveBlob(filename: string, blob: Blob) {
   URL.revokeObjectURL(url);
 }
 
-function filenameFromDisposition(disposition: string, fallback: string) {
-  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-  const plainMatch = disposition.match(/filename="?([^";]+)"?/i);
-  if (utf8Match) {
-    try {
-      return decodeURIComponent(utf8Match[1]);
-    } catch {
-      return utf8Match[1];
-    }
-  }
-  return plainMatch?.[1] || fallback;
-}
-
 export async function downloadUrl(url: string, fallbackFilename: string) {
   const response = await fetch(url);
   if (!response.ok) {
@@ -42,7 +31,7 @@ export async function downloadUrl(url: string, fallbackFilename: string) {
     throw new Error(message);
   }
 
-  const filename = filenameFromDisposition(
+  const filename = downloadFilename(
     response.headers.get('Content-Disposition') || '',
     fallbackFilename,
   );

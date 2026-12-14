@@ -1,7 +1,8 @@
 import AdmZip from 'adm-zip';
 import ExcelJS from 'exceljs';
 import { Response } from 'express';
-import { safeFilenameSegment } from './backupFilename';
+import path from 'node:path';
+import { safeFilenameSegment, treeBackupFilename, type TreeBackupFilenameOptions } from './backupFilename';
 
 export type BackupCell = string | number;
 const cellLength = 16000;
@@ -69,6 +70,27 @@ export function openBackupZip(buffer: Buffer) {
   return new Map([...entries].map(([name, entry]) => [name, () => entry.getData()]));
 }
 
+export function evaluationBackupPaths(scope: Omit<TreeBackupFilenameOptions, 'menu' | 'extension'>) {
+  const workbookName = treeBackupFilename({ ...scope, menu: '평가영역관리' });
+  const directory = path.posix.basename(workbookName, '.xlsx');
+  return { workbookName, directory, zipName: directory + '.zip', workbookEntry: directory + '/' + workbookName };
+}
+
+export function evaluationWorkbookEntry(entries: Map<string, () => Buffer>, legacyName: string) {
+  const workbooks = [...entries].filter(([name]) => {
+    if (name === legacyName) return true;
+    const filename = path.posix.basename(name);
+    const directory = path.posix.dirname(name);
+    return filename.startsWith('평가영역관리_') && filename.endsWith('.xlsx') &&
+      (directory === '.' || directory === path.posix.basename(filename, '.xlsx'));
+  });
+  if (workbooks.length > 1) throw new Error('ZIP에 평가영역관리 백업 엑셀이 여러 개 있습니다.');
+  if (!workbooks.length) return undefined;
+  const [[name, read]] = workbooks;
+  const directory = path.posix.dirname(name);
+  return { read, directory: directory === '.' ? '' : directory };
+}
+
 export async function loadBackupWorkbook(buffer: Buffer) {
   openBackupZip(buffer);
   const book = new ExcelJS.Workbook();
@@ -76,8 +98,13 @@ export async function loadBackupWorkbook(buffer: Buffer) {
   return book;
 }
 
-export function attachmentEntry(index: number, originalName: string) {
-  return `첨부파일/${index}-${Array.from(safeFilenameSegment(originalName)).slice(0, 80).join('') || '파일'}`;
+export function attachmentEntry(directory: string, tab: string, index: number, originalName: string) {
+  const filename = Array.from(safeFilenameSegment(originalName)).slice(0, 80).join('') || '파일';
+  return `${directory}/${tab}/${index}-${filename}`;
+}
+
+export function isBackupAttachment(entry: string, directory: string, tab: string) {
+  return path.posix.dirname(entry) === (directory ? `${directory}/${tab}` : '첨부파일');
 }
 
 export function sendBackup(res: Response, name: string, buffer: Buffer, zip = false) {

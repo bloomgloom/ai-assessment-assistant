@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
+import { PanelLeftClose, PanelLeftOpen, Plus, Trash2 } from 'lucide-react';
 import { PageLayout } from '../components/common/PageLayout';
-import { PageHeaderActions, type PageHeaderAction } from '../components/common/PageHeaderActions';
+import { type PageHeaderAction } from '../components/common/PageHeaderActions';
 import { ExecutionModeMenu, HeaderFilterSelect, HeaderImportMenu, HeaderViewToggleGroup } from '../components/common/HeaderViewControls';
 import { RecordsFrozenHeader, RecordsFrozenStudentCells, recordsFrozenLayout } from '../components/common/RecordsTableFrozenColumns';
 import { useResizableTable } from '../components/common/useResizableTable';
@@ -591,15 +591,18 @@ export default function ActivityPage() {
     ? views.has('activity') ? '기록' : views.has('comprehensive') ? '작성' : null
     : null;
   const headerActions: PageHeaderAction[] = [
-    { key: 'refresh', icon: <RefreshCw size={14}/>, onClick: () => void refresh(), disabled: busy, title: '새로고침', ariaLabel: '새로고침' },
-    ...((views.has('activity') || views.has('reflection')) ? [{ key: 'artifacts', type: 'custom' as const, render: () => <HeaderImportMenu loading={busy} disabled={busy} onZip={file => importZip(file)} onFolder={folderPath => importFolder(folderPath)}/> }] : []),
-    ...(generationLabel ? [{ key: 'record', type: 'custom' as const, render: () => <ExecutionModeMenu label={generationLabel} onImmediate={() => void startRecord('immediate')} onBatch={() => void startRecord('batch')} disabled={busy || batchGenerating} immediateTitle={`즉시 ${generationLabel}`} batchTitle={`배치 ${generationLabel}`}/> }] : []),
-    ...(batchJobs.length ? [{ key: 'batch-results', label: `결과 (${batchJobs.length})`, onClick: () => setShowBatchResults(true), disabled: busy }] : []),
-    { key: 'save', label: saving ? '저장 중...' : '저장', icon: <Save size={14}/>, variant: 'primary', onClick: () => void saveAll(), disabled: saving || busy, title: '저장', ariaLabel: '저장' },
-    { key: 'delete-content', icon: <Trash2 size={14}/>, variant: 'danger', title: '선택한 행의 내용 삭제', ariaLabel: '선택한 행의 내용 삭제', onClick: () => void deleteSelectedContent(), disabled: busy || !selectedStudentIds.size },
-    { key: 'download', icon: <Download size={14}/>, variant: 'success', title: '활동 기록 다운로드', ariaLabel: '활동 기록 다운로드', onClick: () => void downloadJournal(), disabled: !selectedClass },
-    { key: 'backup-upload', type: 'file', icon: <Upload size={14}/>, inputRef: backupInputRef, accept: '.xlsx', onChange: uploadBackup, disabled: busy || !selectedClass, title: '복원', ariaLabel: '활동 기록 복원' },
-    { key: 'backup-download', icon: <Download size={14}/>, onClick: () => void downloadBackup(), disabled: !selectedClass, title: '백업', ariaLabel: '활동 기록 백업' },
+    { kind: 'refresh', key: 'refresh', onClick: () => void refresh(), disabled: busy, title: '새로고침', ariaLabel: '새로고침' },
+    ...((views.has('activity') || views.has('reflection')) ? [{ kind: 'upload' as const, key: 'artifacts', type: 'custom' as const, render: () => <HeaderImportMenu loading={busy} disabled={busy} onZip={file => importZip(file)} onFolder={folderPath => importFolder(folderPath)}/> }] : []),
+    ...(generationLabel ? [{ kind: 'execute' as const, key: 'record', type: 'custom' as const, render: () => <ExecutionModeMenu label={generationLabel} onImmediate={() => void startRecord('immediate')} onBatch={() => void startRecord('batch')} disabled={busy || batchGenerating} immediateTitle={`즉시 ${generationLabel}`} batchTitle={`배치 ${generationLabel}`}/> }] : []),
+    ...(batchJobs.length ? [{ kind: 'result' as const, key: 'batch-results', label: `결과 (${batchJobs.length})`, onClick: () => setShowBatchResults(true), disabled: busy }] : []),
+    { kind: 'save', key: 'save', label: saving ? '저장 중...' : '저장', onClick: () => void saveAll(), disabled: saving || busy, title: '저장', ariaLabel: '저장' },
+    { kind: 'delete', key: 'delete-content', title: '선택한 행의 내용 삭제', ariaLabel: '선택한 행의 내용 삭제', onClick: () => void deleteSelectedContent(), disabled: busy || !selectedStudentIds.size },
+    {
+      kind: 'download', key: 'download', title: '활동 기록 다운로드', ariaLabel: '활동 기록 다운로드',
+      onClick: () => void downloadJournal(), disabled: !selectedClass,
+    },
+    { kind: 'restore', key: 'backup-upload', type: 'file', inputRef: backupInputRef, accept: '.xlsx', onChange: uploadBackup, disabled: busy || !selectedClass, title: '복원', ariaLabel: '활동 기록 복원' },
+    { kind: 'backup', key: 'backup-download', onClick: () => void downloadBackup(), disabled: !selectedClass, title: '백업', ariaLabel: '활동 기록 백업' },
   ];
   const hasDateViews = views.has('activity') || views.has('observation') || views.has('reflection');
   type ActivityColumnKind = 'files' | 'activity' | 'absent' | 'observation' | 'reflection';
@@ -690,7 +693,7 @@ export default function ActivityPage() {
   </th>;
   };
 
-  return <PageLayout<RecordsTreeNode> sidebar={sidebar} header={{ leading, actions: <PageHeaderActions actions={headerActions}/> }}>
+  return <PageLayout<RecordsTreeNode> sidebar={sidebar} header={{ leading, actions: headerActions }}>
     {selectedClass && planLinkError?.classId === selectedClass.id && (
       <p role="alert" className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{planLinkError.message}</p>
     )}

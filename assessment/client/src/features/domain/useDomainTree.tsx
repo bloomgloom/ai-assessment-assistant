@@ -7,6 +7,7 @@ import {
 } from '../../components/common/academicTree';
 import { AcademicTreeControllerHelpers, useAcademicTreeController } from '../../hooks/useAcademicTreeController';
 import { saveBlob } from '../../lib/desktopFiles';
+import { downloadFilename, treeBackupFilename } from '../../lib/backupFilename';
 import { openLessonJournalLinkDialog } from '../../components/common/LessonJournalLink';
 import {
   DOMAIN_SOURCE_TYPE,
@@ -17,12 +18,6 @@ import {
 import { SubjectItem } from './types';
 
 type DomainTreeNode = AcademicTreeNode<SubjectItem>;
-
-function downloadFilename(disposition: string, fallback: string) {
-  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-  const plainMatch = disposition.match(/filename="?([^";]+)"?/i);
-  return utf8Match ? decodeURIComponent(utf8Match[1]) : plainMatch ? plainMatch[1] : fallback;
-}
 
 interface UseDomainTreeOptions {
   subjects: SubjectItem[];
@@ -175,7 +170,7 @@ export function useDomainTree({
             await saveBlob(
               downloadFilename(
                 response.headers['content-disposition'] || '',
-                `${subject.year}_${subject.semester}_${subject.grade}_${subject.subject}_평가영역.xlsx`,
+                treeBackupFilename({ ...subject, menu: '평가영역관리', scope: '평가영역' }),
               ),
               response.data,
             );

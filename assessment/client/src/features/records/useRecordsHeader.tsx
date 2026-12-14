@@ -1,6 +1,5 @@
 import { RefObject } from 'react';
-import { Download, Save, Trash2, Upload } from 'lucide-react';
-import { PageHeaderAction } from '../../components/common/PageHeaderActions';
+import { type PageHeaderAction } from '../../components/common/PageHeaderActions';
 import { ExecutionModeMenu, HeaderFilterSelect, HeaderImportMenu, HeaderViewToggleGroup } from '../../components/common/HeaderViewControls';
 import { ClassItem } from './types';
 import { isWrittenExamFilter, writtenExamFilter } from './constants';
@@ -135,9 +134,8 @@ export function useRecordsHeader({
   ) : undefined;
 
   const restoreAction: PageHeaderAction = {
-    key: 'import-full',
+    kind: 'restore', key: 'import-full',
     type: 'file',
-    icon: <Upload size={14} />,
     loading: uploadingFullRecords,
     inputRef: fullRecordsInputRef,
     accept: '.xlsx,.xls',
@@ -177,12 +175,12 @@ export function useRecordsHeader({
   const actions: PageHeaderAction[] = [
     ...(!selectedClass ? [restoreAction] : [
     ...((showScoring || showComments) && domainFilter !== 'all' && !writtenSelected ? [{
-      key: 'bulk-artifact-upload',
+      kind: 'upload' as const, key: 'bulk-artifact-upload',
       type: 'custom' as const,
       render: () => <HeaderImportMenu loading={uploadingZip} disabled={uploadingZip} onZip={handleBulkZipUpload} onFolder={handleBulkFolderUpload}/>,
     }] : []),
     ...(showGenerationActions ? [{
-      key: 'generation-actions',
+      kind: 'execute' as const, key: 'generation-actions',
       type: 'custom' as const,
       render: () => renderExecutionMenu({
         menuKey: 'generation',
@@ -195,7 +193,7 @@ export function useRecordsHeader({
       }),
     }] : []),
     ...(showSpellcheckAction ? [{
-      key: 'spellcheck-actions',
+      kind: 'execute' as const, key: 'spellcheck-actions',
       type: 'custom' as const,
       render: () => renderExecutionMenu({
         menuKey: 'spellcheck',
@@ -208,25 +206,21 @@ export function useRecordsHeader({
       }),
     }] : []),
     ...(claudeBatchJobCount > 0 ? [{
-      key: 'claude-batch-results',
+      kind: 'result' as const, key: 'claude-batch-results',
       label: `결과 (${claudeBatchJobCount})`,
       onClick: handleOpenClaudeBatchResults,
       title: 'Claude 배치 결과 확인',
     }] : []),
     ...(showEditableRecords ? [{
-      key: 'save',
-      variant: 'primary' as const,
+      kind: 'save' as const, key: 'save',
       label: saving ? '저장 중...' : '저장',
-      icon: <Save size={14} />,
       onClick: handleSaveAll,
       disabled: saving,
       title: '저장',
       ariaLabel: '저장',
     }] : []),
     ...(showEditableRecords ? [{
-      key: 'delete',
-      variant: 'danger' as const,
-      icon: <Trash2 size={14} />,
+      kind: 'delete' as const, key: 'delete',
       onClick: handleDeleteContent,
       disabled: deleting || saving || batchGenerating,
       loading: deleting,
@@ -234,17 +228,14 @@ export function useRecordsHeader({
       ariaLabel: '선택한 행의 내용 삭제',
     }] : []),
     ...(!writtenSelected && ((showScoring && !showComments && !showComprehensive) || (!showScoring && !showComments && showComprehensive)) ? [{
-      key: 'export-current',
-      variant: 'success' as const,
-      icon: <Download size={14} />,
+      kind: 'download' as const, key: 'export-current',
       onClick: () => handleExport(showScoring ? 'scoring' : 'comments'),
       title: '현재 기록 다운로드',
       ariaLabel: '현재 기록 다운로드',
     }] : []),
     restoreAction,
     {
-      key: 'export-full',
-      icon: <Download size={14} />,
+      kind: 'backup' as const, key: 'export-full',
       onClick: handleExportFullRecords,
       title: '백업',
       ariaLabel: '채점 기록 백업',

@@ -1,9 +1,8 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Save, Upload } from 'lucide-react';
 import api, { criteriaApi } from '../../lib/api';
 import { downloadUrl, saveBlob } from '../../lib/desktopFiles';
 import { downloadFilename, treeBackupFilename } from '../../lib/backupFilename';
-import { PageHeaderAction } from '../../components/common/PageHeaderActions';
+import { type PageHeaderAction } from '../../components/common/PageHeaderActions';
 import { SubjectItem } from './types';
 import { DomainTab } from './constants';
 import { ItemsRow, WrittenExamItemsTable } from './WrittenExamItemsTable';
@@ -118,11 +117,10 @@ export function useWrittenExamWorkspace(
     }
   };
   const uploadAction = (kind: 'items' | 'paper' | 'restore'): PageHeaderAction => ({
-    type: 'file', key: kind,
-    icon: <Upload size={14}/>,
+    type: 'file', kind: kind === 'restore' ? 'restore' : 'upload', key: kind,
     title: kind === 'restore' ? '복원' : kind === 'items' ? '문항정보표 엑셀 업로드' : '원안지 파일 업로드',
-    className: kind === 'restore' ? undefined : 'border-blue-300 text-blue-700 hover:bg-blue-50',
     accept: kind === 'restore' ? '.zip' : kind === 'items' ? '.xlsx' : '.hwpx,.docx,.pdf',
+    allowBackupFolder: kind === 'restore',
     disabled: busy,
     onChange: event => {
       const file = event.target.files?.[0];
@@ -163,12 +161,12 @@ export function useWrittenExamWorkspace(
   });
   const actions: PageHeaderAction[] = [
     ...(kind === 'items' ? [{
-      key: 'save-written-items', label: '저장', variant: 'primary' as const, icon: <Save size={14}/>,
+      kind: 'save' as const, key: 'save-written-items', label: '저장',
       disabled: busy || !dirty, onClick: save, title: '문항정보표 저장',
     }] : []),
     uploadAction(kind),
     {
-      key: 'download-written', variant: 'success', icon: <Download size={14}/>, disabled: busy || !doc,
+      kind: 'download', key: 'download-written', disabled: busy || !doc,
       title: kind === 'items' ? '문항정보표 엑셀 다운로드' : '원안지 파일 다운로드',
       onClick: () => {
         if (!doc) return;
@@ -184,7 +182,7 @@ export function useWrittenExamWorkspace(
     },
     uploadAction('restore'),
     {
-      key: 'backup-written', icon: <Download size={14}/>, title: '백업', disabled: busy || !loaded || (!state?.items && !state?.paper),
+      kind: 'backup', key: 'backup-written', title: '백업', disabled: busy || !loaded || (!state?.items && !state?.paper),
       onClick: () => void operation(async () => {
         if (dirty && state?.items) {
           await persistItems();

@@ -10,7 +10,7 @@ import { execute, queryAll, queryOne, transaction } from '../services/db';
 import { ensureDir, EVALUATION_DOMAINS_DIR, moveFileToTrash, resolveStoredPath, toStoredPath } from '../services/storage';
 import { decodeUploadFilename } from '../services/filename';
 import { editItemSheet, itemLabels, readItemSheet } from '../services/writtenExam';
-import { attachmentEntry, backupSheet, loadBackupWorkbook, openBackupZip, readBackupSheet, sendBackup } from '../services/backupWorkbook';
+import { attachmentEntry, backupSheet, evaluationBackupPaths, evaluationWorkbookEntry, isBackupAttachment, loadBackupWorkbook, openBackupZip, readBackupSheet, sendBackup } from '../services/backupWorkbook';
 import { treeBackupFilename } from '../services/backupFilename';
 
 const router = Router();
@@ -23,6 +23,8 @@ type Kind = 'items' | 'paper';
 type Document = { kind: Kind; filename: string; filepath: string };
 type Input = { filename: string; buffer: Buffer };
 const kinds: Kind[] = ['items', 'paper'];
+const itemsTab = '문항정보표';
+const paperTab = '원안지 관리';
 
 function handle(run: (req: Request, res: Response) => Promise<unknown>): RequestHandler {
   return (req, res, next) => { void run(req, res).catch(next); };
@@ -143,10 +145,18 @@ router.put('/items', handle(async (req, res) => {
 
 router.get('/file/:kind', handle(async (req, res) => {
   const kind = kindOf(req.params.kind);
-  const doc = (await documents(await scopeOf(req))).find(file => file.kind === kind);
+  const scope = await scopeOf(req);
+  const doc = (await documents(scope)).find(file => file.kind === kind);
   if (!doc) return res.sendStatus(404);
+  const [year, semester, grade, subject, domain] = scope;
+  const filename = req.query.download
+    ? treeBackupFilename({
+      year, semester, grade, subject, scope: domain, menu: '평가영역관리',
+      extension: path.extname(doc.filename).slice(1),
+    })
+    : doc.filename;
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(doc.filename)}`);
+  res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()]/g, escape)}`);
   res.sendFile(resolveStoredPath(doc.filepath));
 }));
 
@@ -198,23 +208,24 @@ router.get('/docx', handle(async (req, res) => {
 router.get('/backup', handle(async (req, res) => {
   const scope = await scopeOf(req);
   const [year, semester, grade, subject, domain] = scope;
+  const paths = evaluationBackupPaths({ year, semester, grade, subject, scope: domain });
   const list = await documents(scope);
   const zip = new AdmZip();
   const workbook = new ExcelJS.Workbook();
   const items = list.find(file => file.kind === 'items');
   const paper = list.find(file => file.kind === 'paper');
-  const itemEntry = items ? attachmentEntry(1, items.filename) : '';
-  const paperEntry = paper ? attachmentEntry(2, paper.filename) : '';
+  const itemEntry = items ? attachmentEntry(paths.directory, itemsTab, 1, items.filename) : '';
+  const paperEntry = paper ? attachmentEntry(paths.directory, paperTab, 2, paper.filename) : '';
   backupSheet(workbook, '기본정보', ['형식', '학년도', '학기', '학년', '과목', '영역', '문항정보표 파일명', '문항정보표 ZIP 파일명'],
     [[1, ...scope, items?.filename ?? '', itemEntry]]);
   const itemBuffer = items ? fs.readFileSync(resolveStoredPath(items.filepath)) : undefined;
   const rows = itemBuffer ? await readItemSheet(itemBuffer) : [];
-  backupSheet(workbook, '문항정보표', ['원본 행 번호', ...itemLabels], rows.map(row => [row.row, ...row.cells]));
-  backupSheet(workbook, '원안지 관리', ['파일명', 'ZIP 파일명'], paper ? [[paper.filename, paperEntry]] : []);
+  backupSheet(workbook, itemsTab, ['원본 행 번호', ...itemLabels], rows.map(row => [row.row, ...row.cells]));
+  backupSheet(workbook, paperTab, ['파일명', 'ZIP 파일명'], paper ? [[paper.filename, paperEntry]] : []);
   if (itemBuffer) zip.addFile(itemEntry, itemBuffer);
   if (paper) zip.addFile(paperEntry, fs.readFileSync(resolveStoredPath(paper.filepath)));
-  zip.addFile('지필자료.xlsx', Buffer.from(await workbook.xlsx.writeBuffer()));
-  sendBackup(res, treeBackupFilename({ year, semester, grade, subject, scope: domain, menu: '평가영역관리', extension: 'zip' }), zip.toBuffer(), true);
+  zip.addFile(paths.workbookEntry, Buffer.from(await workbook.xlsx.writeBuffer()));
+  sendBackup(res, paths.zipName, zip.toBuffer(), true);
 }));
 
 router.post('/restore', multer({ limits: { fileSize: 3 * limit } }).single('file'), handle(async (req, res) => {
@@ -228,18 +239,22 @@ router.post('/restore', multer({ limits: { fileSize: 3 * limit } }).single('file
     if (buffer.length > limit) throw new Error('문서의 최대 크기를 초과했습니다.');
     return buffer;
   };
-  const workbook = await loadBackupWorkbook(read('지필자료.xlsx'));
+  const workbookEntry = evaluationWorkbookEntry(entries, '지필자료.xlsx');
+  if (!workbookEntry) throw new Error('ZIP에 평가영역관리 백업 엑셀이 없습니다.');
+  const workbookBuffer = workbookEntry.read();
+  if (workbookBuffer.length > limit) throw new Error('문서의 최대 크기를 초과했습니다.');
+  const workbook = await loadBackupWorkbook(workbookBuffer);
   const metadata = readBackupSheet(workbook, '기본정보', ['형식', '학년도', '학기', '학년', '과목', '영역', '문항정보표 파일명', '문항정보표 ZIP 파일명']);
   if (metadata.length !== 1 || Number(metadata[0][0]) !== 1 || !scope.every((value, i) => String(value) === String(metadata[0][i + 1]))) {
     throw new Error('백업에 기록된 과목 또는 영역과 현재 선택이 일치하지 않습니다.');
   }
-  const itemRows = readBackupSheet(workbook, '문항정보표', ['원본 행 번호', ...itemLabels]);
-  const paperRows = readBackupSheet(workbook, '원안지 관리', ['파일명', 'ZIP 파일명']);
+  const itemRows = readBackupSheet(workbook, itemsTab, ['원본 행 번호', ...itemLabels]);
+  const paperRows = readBackupSheet(workbook, paperTab, ['파일명', 'ZIP 파일명']);
   if (paperRows.length > 1) throw new Error('원안지 관리 시트에 중복된 문서가 있습니다.');
   const replacements = new Map<Kind, Input | null>(kinds.map(kind => [kind, null]));
   const [, , , , , , itemName, itemEntry] = metadata[0];
   if (itemName || itemEntry || itemRows.length) {
-    if (!itemName || !String(itemEntry).startsWith('첨부파일/')) throw new Error('문항정보표 원본의 파일명을 확인하세요.');
+    if (!itemName || !isBackupAttachment(String(itemEntry).normalize('NFC'), workbookEntry.directory, itemsTab)) throw new Error('문항정보표 원본의 파일명을 확인하세요.');
     const original = read(String(itemEntry));
     const originalRows = await readItemSheet(original);
     const edits = itemRows.map(([row, ...cells]) => ({ row: Number(row), cells: cells.map(String) }));
@@ -252,7 +267,8 @@ router.post('/restore', multer({ limits: { fileSize: 3 * limit } }).single('file
   }
   if (paperRows.length) {
     const [filename, entry] = paperRows[0].map(String);
-    if (!filename || !entry.startsWith('첨부파일/') || entry === itemEntry) throw new Error('원안지의 파일명을 확인하세요.');
+    if (!filename || !isBackupAttachment(entry.normalize('NFC'), workbookEntry.directory, paperTab) ||
+        entry.normalize('NFC') === String(itemEntry).normalize('NFC')) throw new Error('원안지의 파일명을 확인하세요.');
     const input = { filename, buffer: read(entry) };
     await validate('paper', input);
     replacements.set('paper', input);

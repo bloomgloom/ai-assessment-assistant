@@ -1,7 +1,8 @@
 import { ChangeEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, CalendarRange, Download, Plus, RefreshCw, Save, School, Sparkles, Trash2, Upload } from 'lucide-react';
+import { BookOpen, CalendarRange, Plus, School, Sparkles, Trash2 } from 'lucide-react';
 import { AiGenerateBox } from '../components/common/AiGenerateBox';
 import { CriteriaEditorPromptView, CriteriaEditorSplit } from '../components/common/CriteriaEditorPanel';
+import { type PageHeaderAction } from '../components/common/PageHeaderActions';
 import { PageLayout } from '../components/common/PageLayout';
 import { StableTextarea } from '../components/common/StableTextarea';
 import { ArtifactSourceFolderField, type ArtifactSourceFolderState } from '../components/common/ArtifactSourceFolder';
@@ -275,7 +276,8 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   const handlePlanDownload = async () => {
     if (!selected) return;
     const response = await lessonPlansApi.exportPlan(selected);
-    await saveBlob(downloadFilename(response.headers['content-disposition'] || '', `${selected.year} ${selected.grade}학년 ${selected.subject} 진도.xlsx`), response.data);
+    const fallback = treeBackupFilename({ ...selected, menu: '평가영역관리', scope: '차시별 진도계획' });
+    await saveBlob(downloadFilename(response.headers['content-disposition'] || '', fallback), response.data);
   };
 
   const handleRefresh = async () => {
@@ -373,11 +375,11 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   });
   const planWidths = Object.fromEntries(Object.entries(planColumnDefaults).map(([key, width]) => [key, columnWidth(key, width)])) as Record<keyof typeof planColumnDefaults, number>;
   const planTableWidth = Object.values(planWidths).reduce((sum, width) => sum + width, locked ? 0 : planSelectionWidth);
-  const headerActions = selected ? [
-    { key: 'refresh', icon: <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />, disabled: refreshing || uploading, onClick: handleRefresh, title: '새로고침', ariaLabel: '새로고침' },
-    { key: 'save', label: saving ? '저장 중...' : '저장', icon: <Save size={14} />, variant: 'primary' as const, disabled: saving, onClick: handleSave, title: '저장', ariaLabel: '저장' },
-    { key: 'backup-upload', type: 'file' as const, icon: <Upload size={14} />, inputRef: backupInputRef, accept: '.xlsx', onChange: handleBackupUpload, disabled: uploading, title: '복원', ariaLabel: '수업 계획 복원' },
-    { key: 'backup-download', icon: <Download size={14} />, onClick: handleBackupDownload, title: '백업', ariaLabel: '수업 계획 백업' },
+  const headerActions: PageHeaderAction[] | undefined = selected ? [
+    { kind: 'refresh', key: 'refresh', loading: refreshing, disabled: uploading, onClick: handleRefresh, title: '새로고침', ariaLabel: '새로고침' },
+    { kind: 'save', key: 'save', label: saving ? '저장 중...' : '저장', disabled: saving, onClick: handleSave, title: '저장', ariaLabel: '저장' },
+    { kind: 'restore', key: 'backup-upload', type: 'file', inputRef: backupInputRef, accept: '.xlsx', onChange: handleBackupUpload, disabled: uploading, title: '복원', ariaLabel: '수업 계획 복원' },
+    { kind: 'backup', key: 'backup-download', onClick: handleBackupDownload, title: '백업', ariaLabel: '수업 계획 백업' },
   ] : undefined;
 
   useEffect(() => {

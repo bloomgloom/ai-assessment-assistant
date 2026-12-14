@@ -340,7 +340,7 @@ router.get('/export/plan', async (req, res) => {
   if (!validScope(value)) return res.status(400).json({ error: '과목 정보가 필요합니다.' });
   try {
     const buffer = await WorkbookGateway.createPlan(await readPlanRows(value)).writeBuffer();
-    const filename = `${value.year} ${value.grade}학년 ${value.subject} 진도.xlsx`;
+    const filename = treeBackupFilename({ ...value, menu: '평가영역관리', scope: '차시별 진도계획' });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeDownloadName(filename)}`);
     res.send(Buffer.from(buffer));

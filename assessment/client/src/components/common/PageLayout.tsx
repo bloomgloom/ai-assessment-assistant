@@ -9,7 +9,7 @@ interface PageLayoutHeader {
   eyebrow?: ReactNode;
   leading?: ReactNode;
   title?: ReactNode;
-  actions?: ReactNode | PageHeaderAction[];
+  actions?: PageHeaderAction[];
   hideTitle?: boolean;
 }
 

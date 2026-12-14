@@ -10,6 +10,7 @@ export interface ArtifactRow {
   filename: string;
   filepath: string;
   mime_type: string;
+  promptRole?: string;
 }
 
 type ArtifactPrivacySettings = Pick<LLMSettings, 'artifactStripIntroBlocks' | 'pdfRedactionTopCm'>;
@@ -182,7 +183,7 @@ export async function appendArtifactContents(
     const ext = artifact.filename.split('.').pop()?.toLowerCase() || '';
     const filepath = resolveStoredPath(artifact.filepath);
     const resolvedArtifact = { ...artifact, filepath };
-    const promptLabel = `산출물 ${index + 1}: ${privacyMapper.artifactName(artifact)}`;
+    const promptLabel = `${artifact.promptRole || '산출물'} ${index + 1}: ${privacyMapper.artifactName(artifact)}`;
     if (ext === 'hwpx') {
       try {
         const text = privacyMapper.sanitizeText(

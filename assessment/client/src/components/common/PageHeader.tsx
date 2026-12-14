@@ -5,14 +5,8 @@ interface PageHeaderProps {
   eyebrow?: ReactNode;
   leading?: ReactNode;
   title?: ReactNode;
-  actions?: ReactNode | PageHeaderAction[];
+  actions?: PageHeaderAction[];
   hideTitle?: boolean;
-}
-
-function renderActions(actions: ReactNode | PageHeaderAction[] | undefined) {
-  if (!actions) return null;
-  if (Array.isArray(actions)) return <PageHeaderActions actions={actions} />;
-  return <div className="flex gap-2">{actions}</div>;
 }
 
 export function PageHeader({ eyebrow, leading, title, actions, hideTitle }: PageHeaderProps) {
@@ -26,7 +20,7 @@ export function PageHeader({ eyebrow, leading, title, actions, hideTitle }: Page
           </>
         )}
       </div>
-      {renderActions(actions)}
+      {!!actions?.length && <PageHeaderActions actions={actions} />}
     </div>
   );
 }

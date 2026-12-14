@@ -9,8 +9,7 @@ import multer from 'multer';
 import { assignmentQueryAll, assignmentQueryOne } from '../services/assignmentDb';
 import { normalizeActivityKind } from '../services/activityRules';
 import { queryAll, queryOne } from '../services/db';
-import { treeBackupFilename } from '../services/backupFilename';
-import { attachmentEntry, backupSheet, loadBackupWorkbook, openBackupZip, readBackupSheet, sendBackup, type BackupCell } from '../services/backupWorkbook';
+import { attachmentEntry, backupSheet, evaluationBackupPaths, evaluationWorkbookEntry, isBackupAttachment, loadBackupWorkbook, openBackupZip, readBackupSheet, sendBackup, type BackupCell } from '../services/backupWorkbook';
 import { githubFetchUrl } from '../services/remoteGithub';
 import { DATA_DIR, EVALUATION_DOMAINS_DIR, resolveStoredPath, toStoredPath } from '../services/storage';
 import { readPlanRows, readSettings } from './lessonPlans';
@@ -20,7 +19,6 @@ const upload = multer({ limits: { fileSize: 512 * 1024 * 1024 } });
 const subjectWhere = 'year=? AND semester=? AND grade=? AND subject=?';
 const areaWhere = subjectWhere + ' AND domain_name=?';
 const subjectRecord = '__SUBJECT_COMPREHENSIVE__';
-const workbookFilename = '백업.xlsx';
 const standards = ['domain_name', 'code', 'content', 'level', 'description', 'credit'];
 const ratios = ['eval_type', 'name', 'reflected', 'ratio', 'max_score', 'credit', 'sort_order', '자동 생성 지시사항'];
 const plans = ['차시', '진도', '내용', '메모', '종류', '산출물', '프롬프트'];
@@ -34,6 +32,7 @@ const config = ['title', 'guide_md', 'guide_url', 'allowed_extensions', 'max_fil
 const resources = ['구분', '표시 이름', 'ZIP 파일명', 'URL', 'MIME 유형'];
 const meta = ['형식', '종류', '학년도', '학기', '학년', '과목', '영역'];
 const sourceFolderHeader = '산출물 원본 폴더';
+const assignmentTab = '실시 관리';
 
 type Scope = { year: number; semester: number; grade: number; subject: string; domain: string };
 type Resource = { filename: string; filepath: string; source_url: string; mime_type: string };
@@ -105,7 +104,7 @@ async function exportSubject(book: ExcelJS.Workbook, scope: Scope) {
   backupSheet(book, '세특 기준', comments, commentRows);
 }
 
-async function exportArea(book: ExcelJS.Workbook, scope: Scope, archive: AdmZip) {
+async function exportArea(book: ExcelJS.Workbook, scope: Scope, archive: AdmZip, directory: string) {
   await assertArea(scope, false);
   const args = areaArgs(scope);
   const [references, scoring, records, prompts, assignment] = await Promise.all([
@@ -135,7 +134,7 @@ async function exportArea(book: ExcelJS.Workbook, scope: Scope, archive: AdmZip)
   for (const [index, resource] of attachments.entries()) {
     let entry = '';
     if (!resource.source_url) {
-      entry = attachmentEntry(index + 1, resource.filename);
+      entry = attachmentEntry(directory, assignmentTab, index + 1, resource.filename);
       const filepath = resolveStoredPath(resource.filepath);
       try {
         const stat = await fs.stat(filepath);
@@ -147,7 +146,7 @@ async function exportArea(book: ExcelJS.Workbook, scope: Scope, archive: AdmZip)
     }
     lines.push([...config.map(() => ''), resource.source_url ? '링크' : '파일', resource.filename, entry, resource.source_url, resource.mime_type]);
   }
-  backupSheet(book, '실시 관리', [...config, ...resources], lines);
+  backupSheet(book, assignmentTab, [...config, ...resources], lines);
 }
 
 router.get('/export', async (req, res) => {
@@ -155,20 +154,19 @@ router.get('/export', async (req, res) => {
     const scope = scopeFrom(req.query);
     const book = new ExcelJS.Workbook();
     const archive = new AdmZip();
+    const paths = evaluationBackupPaths({ ...scope, scope: scope.domain });
     if (scope.domain) {
       backupSheet(book, '기본정보', meta, [[1, '평가 영역', ...subjectArgs(scope), scope.domain]]);
-      await exportArea(book, scope, archive);
+      await exportArea(book, scope, archive, paths.directory);
     } else {
       await exportSubject(book, scope);
     }
     const workbook = Buffer.from(await book.xlsx.writeBuffer());
     const zip = archive.getEntries().length > 0;
-    if (zip) archive.addFile(workbookFilename, workbook);
+    if (zip) archive.addFile(paths.workbookEntry, workbook);
     const buffer = zip ? archive.toBuffer() : workbook;
     openBackupZip(buffer);
-    sendBackup(res, treeBackupFilename({
-      ...scope, scope: scope.domain, menu: '평가영역관리', extension: zip ? 'zip' : 'xlsx',
-    }), buffer, zip);
+    sendBackup(res, zip ? paths.zipName : paths.workbookName, buffer, zip);
   } catch (error) {
     res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
   }
@@ -269,12 +267,12 @@ async function restoreSubject(book: ExcelJS.Workbook, scope: Scope) {
   return statements;
 }
 
-async function restoreArea(book: ExcelJS.Workbook, scope: Scope, entries: Map<string, () => Buffer>, staged: string[]) {
+async function restoreArea(book: ExcelJS.Workbook, scope: Scope, entries: Map<string, () => Buffer>, directory: string, staged: string[]) {
   const existing = await assertArea(scope, true);
   const references = readBackupSheet(book, '성취 기준 연결', [...comments, ...ai]);
   const scoring = readBackupSheet(book, '채점 기준', [...scores, ...ai]);
   const records = readBackupSheet(book, '기록 기준', [...comments, ...ai]);
-  const assignment = readBackupSheet(book, '실시 관리', [...config, ...resources]);
+  const assignment = readBackupSheet(book, assignmentTab, [...config, ...resources]);
   const configLines = assignment.filter(row => row[config.length] === '');
   if (configLines.length > 1) throw new Error('실시 관리 설정이 중복되었습니다.');
   const resourceRows: BackupCell[][] = [];
@@ -286,7 +284,7 @@ async function restoreArea(book: ExcelJS.Workbook, scope: Scope, entries: Map<st
     if (kind === '링크' && !zipName && url) {
       githubFetchUrl(url);
       resourceRows.push([filename, '', mime, 0, url]);
-    } else if (kind === '파일' && zipName.startsWith('첨부파일/') && !url) {
+    } else if (kind === '파일' && isBackupAttachment(zipName.normalize('NFC'), directory, assignmentTab) && !url) {
       const key = zipName.normalize('NFC');
       const read = entries.get(key);
       if (!read || attachmentNames.has(key)) throw new Error(`첨부파일이 없거나 중복되었습니다: ${zipName}`);
@@ -350,8 +348,8 @@ router.post('/restore', upload.single('file'), async (req, res) => {
   try {
     if (!req.file) throw new Error('백업 파일을 선택하세요.');
     const entries = openBackupZip(req.file.buffer);
-    const workbookEntry = entries.get(workbookFilename);
-    const book = await loadBackupWorkbook(workbookEntry ? workbookEntry() : req.file.buffer);
+    const workbookEntry = evaluationWorkbookEntry(entries, '백업.xlsx');
+    const book = await loadBackupWorkbook(workbookEntry ? workbookEntry.read() : req.file.buffer);
     const rows = readBackupSheet(book, '기본정보', meta);
     if (rows.length !== 1 || Number(rows[0][0]) !== 1) throw new Error('이 앱에서 만든 백업 파일을 선택하세요.');
     const [, kind, year, semester, grade, subject, domain] = rows[0];
@@ -360,7 +358,7 @@ router.post('/restore', upload.single('file'), async (req, res) => {
       throw new Error('백업에 기록된 과목 또는 영역과 현재 선택이 일치하지 않습니다.');
     }
     const statements = scope.domain
-      ? await restoreArea(book, scope, entries, staged)
+      ? await restoreArea(book, scope, entries, workbookEntry?.directory ?? '', staged)
       : await restoreSubject(book, scope);
     const db = createClient({ url: `file:${path.join(DATA_DIR, 'assessment.db')}` });
     try {

@@ -8,7 +8,7 @@ import { entriesFromImportSource } from '../services/importEntries';
 import { ArtifactImportService, parseBulkExistingPolicy, preflightArtifactImports, type ArtifactImportResult } from '../services/artifactImportService';
 import { WorkbookGateway, type LessonPlanRow } from '../services/lessonPlanExcel';
 import { prepareArtifactPromptContents, type ArtifactRow } from '../services/artifactPrompt';
-import { buildAnthropicMessageParams, callLLM, createAnthropicMessageBatch, getLLMSettings, type AnthropicBatchRequest } from '../services/llm';
+import { buildAnthropicMessageParams, callLLM, createAnthropicMessageBatch, getLLMSettings, type AnthropicBatchRequest, type LLMImageAttachment, type LLMSettings } from '../services/llm';
 import { decodeUploadFilename } from '../services/filename';
 import { parseActivityReflectionCsv } from '../services/activityReflectionCsv';
 import { activityDateFromPath, importDateFolders, isReflectionImportPath } from '../services/activityImportPaths';
@@ -605,14 +605,14 @@ function summaryFromResponse(text: string): string {
 }
 
 async function activityGenerationPlans(cls: ClassRow, settings: any) {
-  let rows: Array<Pick<LessonPlanRow, 'lessonNo' | 'kind' | 'content' | 'prompt' | 'sourceFiles'>>;
+  let rows: Array<Pick<LessonPlanRow, 'lessonNo' | 'kind' | 'content' | 'memo' | 'prompt' | 'sourceFiles'>>;
   if (settings.record_mode === 'excel') {
     const filepath = resolveStoredPath(settings.source_filepath || settings.excel_path || '');
     if (!filepath) throw new Error('연결한 일지 엑셀 파일을 찾을 수 없습니다.');
     rows = (await WorkbookGateway.open(filepath)).readPlans();
   } else {
     rows = await queryAll(
-      `SELECT lesson_no AS lessonNo, kind, content, prompt, source_files AS sourceFiles
+      `SELECT lesson_no AS lessonNo, kind, content, memo, prompt, source_files AS sourceFiles
        FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=? ORDER BY sort_order,id`,
       [cls.year, cls.semester, cls.grade, cls.subject]
     );
@@ -635,6 +635,95 @@ async function activityGenerationScope(cls: ClassRow, mode: 'date' | 'semester')
   return { settings, plans, excludedDates };
 }
 
+async function buildDailyActivityPrompt(
+  classId: number, studentId: number, dateId: number,
+  { settings, plans }: Awaited<ReturnType<typeof activityGenerationScope>>,
+  originals: ArtifactRow[], llmSettings: LLMSettings,
+) {
+  const date = await queryOne<{ activity_date: string; lesson_no: number; progress: string; journal: string }>(
+    "SELECT activity_date,lesson_no,progress,journal FROM activity_dates WHERE id=? AND class_id=? AND source_mode!='excel_deleted'",
+    [dateId, classId],
+  );
+  if (!date) throw new Error('수업 날짜를 찾을 수 없습니다.');
+  const plan = plans.get(Number(date.lesson_no));
+  const kindPrompt = plan?.kind === '실습' ? settings.practice_prompt
+    : plan?.kind === '탐구' ? settings.inquiry_prompt
+      : plan?.kind === '개념' ? settings.concept_prompt : settings.other_prompt;
+  const parts = [
+    settings.common_prompt || '제출물에 있는 사실만 쓰고 학생 이름과 평가·점수는 쓰지 않는다. 한국어로 쓴다.',
+    kindPrompt || '',
+    plan?.prompt ? `[차시 추가 요청]\n${plan.prompt}` : '',
+    `[수업 날짜]\n${date.activity_date} · ${date.lesson_no}차시`,
+    `[차시 계획]\n내용: ${plan?.content || '미기록'}\n메모: ${plan?.memo || '미기록'}`,
+    `[해당 날짜의 수업 진행]\n진도: ${date.progress || '미기록'}\n일지: ${date.journal || '미기록'}`,
+  ].filter(Boolean);
+  const files = await queryAll<ArtifactRow>(
+    'SELECT id,filename,filepath,mime_type FROM activity_files WHERE student_id=? AND activity_date_id=? ORDER BY uploaded_at,id',
+    [studentId, dateId],
+  );
+  if (!files.length) throw new Error('학생 산출물이 없습니다.');
+  checkSourceArtifacts(originals, date.lesson_no);
+  const artifacts = [
+    ...originals.map(file => ({ ...file, promptRole: '차시 교재·원본' })),
+    ...files.map(file => ({ ...file, promptRole: '학생 제출물' })),
+  ];
+  const preparation = await prepareArtifactPromptContents(parts, artifacts, llmSettings);
+  checkSourceArtifacts(originals, date.lesson_no);
+  if (!preparation.ok) throw new Error(preparation.error);
+  parts.push([
+    '요약문에 차시 계획과 교재·원본의 활동 내용, 해당 날짜의 일지와 진도에 기록된 실제 수업 범위, 학생 제출물로 확인되는 수행 내용을 연결해 쓴다.',
+    '수업 범위가 교재나 계획의 범위와 다르면 일지에 명시된 실제 진행 범위를 우선한다. 수행 범위나 n/m을 쓸 때는 그날 수업에서 요구한 범위를 분모로 삼는다. 수업에서 다루지 않은 부분을 미완료로 기록하지 않는다.',
+    '예를 들어 교재가 10문항이어도 그날 1~5번까지 수업했고 학생이 1~5번을 작성했다면, 그날 다룬 1~5번을 모두 작성했다고 기록한다.',
+    '일지에 범위가 없으면 진도에 명시된 범위를 참고한다. 실제 범위가 확인되지 않으면 계획 전체를 수업했다고 가정하거나 완료율을 추정하지 않고, 제출물로 확인되는 수행 범위만 쓴다.',
+    '다시 제출한 내용이 있으면 달라진 점을 먼저 쓴다.',
+  ].join('\n'));
+  return { parts, attachments: preparation.attachments, fileIds: files.map(file => Number(file.id)) };
+}
+
+async function buildSemesterActivityPrompt(
+  classId: number, studentId: number,
+  { settings, plans }: Awaited<ReturnType<typeof activityGenerationScope>>,
+): Promise<string[]> {
+  const records = (await queryAll<{
+    activity_date: string;
+    lesson_no: number;
+    progress: string;
+    journal: string;
+    summary: string;
+    is_absent: number;
+    observation: string;
+    plus_text: string;
+    minus_text: string;
+    interesting_text: string;
+  }>(
+    `SELECT d.activity_date,d.lesson_no,d.progress,d.journal,COALESCE(s.summary,'') AS summary,
+       COALESCE(o.is_absent,0) AS is_absent,COALESCE(o.note,'') AS observation,
+       COALESCE(r.plus_text,'') AS plus_text,COALESCE(r.minus_text,'') AS minus_text,COALESCE(r.interesting_text,'') AS interesting_text
+     FROM activity_dates d
+     LEFT JOIN activity_summaries s ON s.activity_date_id=d.id AND s.student_id=?
+     LEFT JOIN activity_observations o ON o.activity_date_id=d.id AND o.student_id=?
+     LEFT JOIN activity_reflections r ON r.activity_date=d.activity_date AND r.student_id=?
+     WHERE d.class_id=? AND d.source_mode!='excel_deleted' ORDER BY d.activity_date`,
+    [studentId, studentId, studentId, classId],
+  )).filter(row => plans.get(Number(row.lesson_no))?.kind !== '제외');
+  if (!records.some(row => row.summary || row.observation || row.is_absent || row.plus_text || row.minus_text || row.interesting_text)) {
+    throw new Error('종합할 활동 기록이 없습니다.');
+  }
+
+  const entries = records.map(row => [
+    `${row.activity_date} ${row.lesson_no}차시 ${row.progress}`,
+    `일지(수업 전체): ${row.journal || '미기록'}`,
+    `활동: ${row.summary}`,
+    `관찰: ${row.is_absent ? '결석' : row.observation}`,
+    `성찰: Plus ${row.plus_text} / Minus ${row.minus_text} / Interesting ${row.interesting_text}`,
+  ].join('\n'));
+  return [
+    `[지시]\n${settings.comprehensive_prompt || '학생의 학기 전체 활동 요약, 관찰, 성찰에서 반복되는 관심, 시도, 변화와 구체적 사실을 간결하게 종합한다. 학생 이름과 평가·점수는 쓰지 않는다.'}`,
+    `[학기 활동 기록]\n${entries.join('\n\n')}`,
+    '위 기록을 바탕으로 학기 활동 종합을 작성한다. 일지는 그날 수업 전체에서 다룬 내용과 범위를 이해하는 데 사용한다. 학생이 실제로 한 일은 해당 날짜의 활동·관찰·성찰에서 확인되는 사실로 쓴다. 활동 요약이 없는 날에는 관찰과 성찰을 일지 맥락에서 해석하되, 일지에 적힌 수업 내용만으로 학생의 수행이나 완료를 추정하지 않는다.',
+  ];
+}
+
 router.post('/:classId/generate', async (req, res) => {
   let streamStarted = false;
   try {
@@ -642,7 +731,8 @@ router.post('/:classId/generate', async (req, res) => {
     if (!cls) return res.status(404).json({ error: '수업을 찾을 수 없습니다.' });
     const mode = req.body.mode === 'semester' ? 'semester' : 'date';
     const requestedTargets = Array.isArray(req.body.targets) ? req.body.targets : [];
-    const { settings: subjectSettings, plans, excludedDates } = await activityGenerationScope(cls, mode);
+    const generationScope = await activityGenerationScope(cls, mode);
+    const { settings: subjectSettings, plans, excludedDates } = generationScope;
     const requested: ActivityTarget[] = mode === 'semester'
       ? requestedTargets.map((item: any) => ({ student_id: Number(item.studentId) }))
       : requestedTargets.length
@@ -671,39 +761,13 @@ router.post('/:classId/generate', async (req, res) => {
       const domain = mode === 'semester' ? '__ACTIVITY_SEMESTER__' : String(activityDateId);
       try {
         let parts: string[] = [];
-        const attachments: any[] = [];
+        let attachments: LLMImageAttachment[] = [];
         if (mode === 'semester') {
-          const records = (await queryAll<any>(
-            `SELECT d.activity_date,d.lesson_no,d.progress,COALESCE(s.summary,'') AS summary,
-               COALESCE(o.is_absent,0) AS is_absent,COALESCE(o.note,'') AS observation,
-               COALESCE(r.plus_text,'') AS plus_text,COALESCE(r.minus_text,'') AS minus_text,COALESCE(r.interesting_text,'') AS interesting_text
-             FROM activity_dates d
-             LEFT JOIN activity_summaries s ON s.activity_date_id=d.id AND s.student_id=?
-             LEFT JOIN activity_observations o ON o.activity_date_id=d.id AND o.student_id=?
-             LEFT JOIN activity_reflections r ON r.activity_date=d.activity_date AND r.student_id=?
-             WHERE d.class_id=? AND d.source_mode!='excel_deleted' ORDER BY d.activity_date`,
-            [student.id, student.id, student.id, cls.id]
-          )).filter(row => plans.get(Number(row.lesson_no))?.kind !== '제외');
-          if (!records.some(row => row.summary || row.observation || row.is_absent || row.plus_text || row.minus_text || row.interesting_text)) throw new Error('종합할 활동 기록이 없습니다.');
-          parts = [`[지시]\n${subjectSettings.comprehensive_prompt || '학생의 학기 전체 활동을 구체적 사실 중심으로 간결하게 종합한다. 학생 이름과 평가·점수는 쓰지 않는다.'}`,
-            `[학기 활동 기록]\n${records.map(row => `${row.activity_date} ${row.lesson_no}차시 ${row.progress}\n활동: ${row.summary}\n관찰: ${row.is_absent ? '결석' : row.observation}\n성찰: Plus ${row.plus_text} / Minus ${row.minus_text} / Interesting ${row.interesting_text}`).join('\n\n')}`,
-            '위 기록을 바탕으로 학기 활동 종합을 작성한다.'];
+          parts = await buildSemesterActivityPrompt(cls.id, student.id, generationScope);
         } else {
-          const date = await queryOne<any>("SELECT * FROM activity_dates WHERE id=? AND class_id=? AND source_mode!='excel_deleted'", [activityDateId, cls.id]);
-          if (!date) throw new Error('수업 날짜를 찾을 수 없습니다.');
-          const plan = plans.get(Number(date.lesson_no));
-          const kindPrompt = plan?.kind === '실습' ? subjectSettings.practice_prompt : plan?.kind === '탐구' ? subjectSettings.inquiry_prompt : plan?.kind === '개념' ? subjectSettings.concept_prompt : subjectSettings.other_prompt;
-          parts = [subjectSettings.common_prompt || '제출물에 있는 사실만 쓰고 학생 이름과 평가·점수는 쓰지 않는다.', kindPrompt || '', plan?.prompt ? `[차시 추가 요청]\n${plan.prompt}` : '', `[차시]\n${date.lesson_no}차시\n진도: ${date.progress}\n내용: ${plan?.content || ''}`].filter(Boolean);
-          const files = await queryAll<any>('SELECT id,filename,filepath,mime_type FROM activity_files WHERE student_id=? AND activity_date_id=? ORDER BY uploaded_at,id', [student.id, activityDateId]);
-          if (!files.length) throw new Error('학생 산출물이 없습니다.');
-          const originals = sources?.get(activityDateId)?.artifacts || [];
-          checkSourceArtifacts(originals, date.lesson_no);
-          const artifacts: ArtifactRow[] = [...originals, ...files.map(file => ({ id: file.id, filename: file.filename, filepath: file.filepath, mime_type: file.mime_type }))];
-          const artifactPreparation = await prepareArtifactPromptContents(parts, artifacts, llmSettings);
-          checkSourceArtifacts(originals, date.lesson_no);
-          if (!artifactPreparation.ok) throw new Error(artifactPreparation.error);
-          attachments.push(...artifactPreparation.attachments);
-          parts.push('학생 파일 전체를 바탕으로 이번 차시 활동을 요약한다. 다시 제출한 내용이 있으면 달라진 점을 먼저 쓴다.');
+          ({ parts, attachments } = await buildDailyActivityPrompt(
+            cls.id, student.id, activityDateId, generationScope, sources?.get(activityDateId)?.artifacts || [], llmSettings,
+          ));
         }
         const prompt = sanitizeStudentText(parts.join('\n\n---\n\n'), student);
         const output = await callLLM(prompt, llmSettings, controller.signal, undefined, attachments, llmSettings.temperatures.recordsComments, undefined, {
@@ -737,7 +801,8 @@ router.post('/:classId/batch', async (req, res) => {
     if (!cls) return res.status(404).json({ error: '수업을 찾을 수 없습니다.' });
     const mode = req.body.mode === 'semester' ? 'semester' : 'date';
     const requestedTargets = Array.isArray(req.body.targets) ? req.body.targets : [];
-    const { settings: subjectSettings, plans, excludedDates } = await activityGenerationScope(cls, mode);
+    const generationScope = await activityGenerationScope(cls, mode);
+    const { settings: subjectSettings, plans, excludedDates } = generationScope;
     const requested: ActivityTarget[] = mode === 'semester'
       ? requestedTargets.map((item: any) => ({ student_id: Number(item.studentId) }))
       : requestedTargets.length
@@ -783,45 +848,19 @@ router.post('/:classId/batch', async (req, res) => {
       const resultDomain = mode === 'semester' ? '__ACTIVITY_SEMESTER__' : String(activityDateId || '');
       try {
         let parts: string[] = [];
-        let artifacts: ArtifactRow[] = [];
+        let attachments: LLMImageAttachment[] = [];
         let fileIds: number[] = [];
         if (mode === 'semester') {
-        const records = (await queryAll<any>(
-          `SELECT d.activity_date,d.lesson_no,d.progress,COALESCE(s.summary,'') AS summary,
-             COALESCE(o.is_absent,0) AS is_absent,COALESCE(o.note,'') AS observation,
-             COALESCE(r.plus_text,'') AS plus_text,COALESCE(r.minus_text,'') AS minus_text,COALESCE(r.interesting_text,'') AS interesting_text
-           FROM activity_dates d
-           LEFT JOIN activity_summaries s ON s.activity_date_id=d.id AND s.student_id=?
-           LEFT JOIN activity_observations o ON o.activity_date_id=d.id AND o.student_id=?
-           LEFT JOIN activity_reflections r ON r.activity_date=d.activity_date AND r.student_id=?
-           WHERE d.class_id=? AND d.source_mode!='excel_deleted' ORDER BY d.activity_date`,
-          [student.id, student.id, student.id, cls.id]
-        )).filter(row => plans.get(Number(row.lesson_no))?.kind !== '제외');
-        if (!records.some(row => row.summary || row.observation || row.is_absent || row.plus_text || row.minus_text || row.interesting_text)) throw new Error('종합할 활동 기록이 없습니다.');
-        parts = [`[지시]\n${subjectSettings.comprehensive_prompt || '학생의 학기 전체 활동 요약, 관찰, 성찰에서 반복되는 관심, 시도, 변화와 구체적 사실을 간결하게 종합한다. 학생 이름과 평가·점수는 쓰지 않는다.'}`,
-          `[학기 활동 기록]\n${records.map(row => `${row.activity_date} ${row.lesson_no}차시 ${row.progress}\n활동: ${row.summary}\n관찰: ${row.is_absent ? '결석' : row.observation}\n성찰: Plus ${row.plus_text} / Minus ${row.minus_text} / Interesting ${row.interesting_text}`).join('\n\n')}`];
+          parts = await buildSemesterActivityPrompt(cls.id, student.id, generationScope);
         } else {
-        const dateId = Number(activityDateId);
-        const date = await queryOne<any>("SELECT * FROM activity_dates WHERE id=? AND class_id=? AND source_mode!='excel_deleted'", [dateId, cls.id]);
-        if (!date) throw new Error('수업 날짜를 찾을 수 없습니다.');
-        const plan = plans.get(Number(date.lesson_no));
-        const kindPrompt = plan?.kind === '실습' ? subjectSettings.practice_prompt : plan?.kind === '탐구' ? subjectSettings.inquiry_prompt : plan?.kind === '개념' ? subjectSettings.concept_prompt : subjectSettings.other_prompt;
-        parts = [subjectSettings.common_prompt || '제출물에 있는 사실만 쓴다. 학생 이름을 쓰지 않는다. 한국어로 쓴다.', kindPrompt || '', plan?.prompt ? `[차시 추가 요청]\n${plan.prompt}` : '', `[차시]\n${date.lesson_no}차시\n진도: ${date.progress}\n내용: ${plan?.content || ''}`].filter(Boolean);
-        const files = await queryAll<any>('SELECT id,filename,filepath,mime_type FROM activity_files WHERE student_id=? AND activity_date_id=? ORDER BY uploaded_at,id', [student.id, dateId]);
-        if (!files.length) throw new Error('학생 산출물이 없습니다.');
-        fileIds = files.map(file => Number(file.id));
-        const originals = sources?.get(dateId)?.artifacts || [];
-        checkSourceArtifacts(originals, date.lesson_no);
-        artifacts = [...originals, ...files.map(file => ({ id: file.id, filename: file.filename, filepath: file.filepath, mime_type: file.mime_type }))];
-        const artifactPreparation = await prepareArtifactPromptContents(parts, artifacts, llmSettings);
-        checkSourceArtifacts(originals, date.lesson_no);
-        if (!artifactPreparation.ok) throw new Error(artifactPreparation.error);
-        (target as any)._attachments = artifactPreparation.attachments;
+          const dateId = Number(activityDateId);
+          ({ parts, attachments, fileIds } = await buildDailyActivityPrompt(
+            cls.id, student.id, dateId, generationScope, sources?.get(dateId)?.artifacts || [], llmSettings,
+          ));
         }
-        parts.push(mode === 'semester' ? '위 기록을 바탕으로 학기 활동 종합을 작성한다.' : '학생 파일 전체를 바탕으로 이번 차시 활동을 요약한다. 다시 제출한 내용이 있으면 달라진 점을 먼저 쓴다.');
         const prompt = sanitizeStudentText(parts.join('\n\n---\n\n'), student);
         const customId = `activity_${student.id}_${mode}_${activityDateId || 0}_${index}`;
-        requests.push({ custom_id: customId, params: buildAnthropicMessageParams(prompt, llmSettings, (target as any)._attachments || [], llmSettings.temperatures.recordsComments, undefined, {
+        requests.push({ custom_id: customId, params: buildAnthropicMessageParams(prompt, llmSettings, attachments, llmSettings.temperatures.recordsComments, undefined, {
           type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false,
         }, mode === 'semester' ? 'activityComprehensive' : 'activity') });
         requestMeta.push({ customId, studentId: student.id, studentName: student.name, activityDateId, fileIds, mode });

@@ -1,5 +1,5 @@
-import { Award, BookOpen, CalendarRange, ClipboardCheck, Download, FileText, RefreshCw, Save, School, Sparkles } from 'lucide-react';
-import { PageHeaderAction } from '../../components/common/PageHeaderActions';
+import { Award, BookOpen, CalendarRange, ClipboardCheck, FileText, School, Sparkles } from 'lucide-react';
+import { type PageHeaderAction } from '../../components/common/PageHeaderActions';
 import { PageTab } from '../../components/common/PageTabs';
 import { DOMAIN_PAGE_TEXT, DOMAIN_TAB_TEXT, DomainTab } from './constants';
 import { useDomainController } from './useDomainController';
@@ -42,27 +42,25 @@ export function useDomainPage() {
   ];
   const headerActions: PageHeaderAction[] = [
     ...(domain.selectedSubject && lessonTab ? [
-      ...([{
-        key: 'lesson-refresh', icon: <RefreshCw size={14} />,
+      {
+        kind: 'refresh' as const, key: 'lesson-refresh',
         onClick: () => window.dispatchEvent(new Event('lesson-plan-refresh')),
         title: '새로고침', ariaLabel: '새로고침',
-      }]),
+      },
       {
-        key: 'lesson-save', variant: 'primary' as const, label: '저장', icon: <Save size={14} />,
+        kind: 'save' as const, key: 'lesson-save', label: '저장',
         onClick: () => window.dispatchEvent(new Event('lesson-plan-save')),
         title: '저장', ariaLabel: '저장',
       },
       {
-        key: 'lesson-download', variant: 'success' as const, icon: <Download size={14} />,
+        kind: 'download' as const, key: 'lesson-download',
         onClick: () => window.dispatchEvent(new Event('lesson-plan-download')),
         title: '차시별 진도계획 다운로드', ariaLabel: '차시별 진도계획 다운로드',
       },
     ] : []),
     ...(domain.selectedSubject && !lessonTab && !standardsSubject ? [{
-      key: 'save',
-      variant: 'primary' as const,
+      kind: 'save' as const, key: 'save',
       label: domain.saving ? DOMAIN_PAGE_TEXT.savingLabel : DOMAIN_PAGE_TEXT.saveLabel,
-      icon: <Save size={14} />,
       onClick: domain.handleSave,
       disabled: domain.saving,
       title: DOMAIN_PAGE_TEXT.saveLabel,

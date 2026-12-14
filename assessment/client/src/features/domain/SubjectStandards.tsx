@@ -1,6 +1,5 @@
 import { ChangeEvent, useEffect, useRef, useState } from 'react';
-import { Download, FileDown, Upload } from 'lucide-react';
-import { PageHeaderAction } from '../../components/common/PageHeaderActions';
+import { type PageHeaderAction } from '../../components/common/PageHeaderActions';
 import api, { criteriaApi } from '../../lib/api';
 import { downloadFilename, treeBackupFilename } from '../../lib/backupFilename';
 import { saveBlob } from '../../lib/desktopFiles';
@@ -92,24 +91,25 @@ export function useEvaluationBackupActions(
   const downloadSource = async (scope: SubjectScope) => {
     try {
       const response = await criteriaApi.downloadSource('standards', scope.year, scope.semester, scope.grade, scope.subject);
-      await saveBlob(downloadFilename(response.headers['content-disposition'] || '', `${scope.subject}_성취기준.xlsx`), response.data);
+      const fallback = treeBackupFilename({ ...scope, menu: '평가영역관리', scope: '성취기준' });
+      await saveBlob(downloadFilename(response.headers['content-disposition'] || '', fallback), response.data);
     } catch {
       alert('성취 기준 원본 파일을 다운로드하지 못했습니다.');
     }
   };
 
   const restoreAction: PageHeaderAction = {
-    key: 'evaluation-backup-restore', type: 'file', inputRef, accept: domain ? '.xlsx,.zip' : '.xlsx', onChange: restore,
-    icon: <Upload size={14} />, title: '복원', ariaLabel: '복원', loading: restoring,
+    kind: 'restore', key: 'evaluation-backup-restore', type: 'file', inputRef, accept: '.xlsx,.zip', allowBackupFolder: true, onChange: restore,
+    title: '복원', ariaLabel: '복원', loading: restoring,
   };
   const actions: PageHeaderAction[] = [
     ...(showStandardsSource && subject?.has_standards_source ? [{
-      key: 'subject-standards-source', icon: <FileDown size={14} />, title: '성취 기준 원본 다운로드',
+      kind: 'download' as const, key: 'subject-standards-source', title: '성취 기준 원본 다운로드',
       onClick: () => void downloadSource(subject),
     }] : []),
     restoreAction,
     ...(subject ? [{
-      key: 'evaluation-backup-download', icon: <Download size={14} />, title: '백업', ariaLabel: '백업',
+      kind: 'backup' as const, key: 'evaluation-backup-download', title: '백업', ariaLabel: '백업',
       onClick: () => void backup(subject),
     }] : []),
   ];

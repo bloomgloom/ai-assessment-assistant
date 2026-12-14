@@ -302,7 +302,11 @@ router.get('/standards/source-file', async (req: Request, res: Response) => {
   if (!source?.source_filename) return res.status(404).json({ error: '원본 파일 정보가 없습니다.' });
   const filepath = findUploadedSourceFile(source.source_filename, CRITERIA_UPLOAD_DIR);
   if (!filepath) return res.status(404).json({ error: '원본 파일을 찾을 수 없습니다.' });
-  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeDownloadName(source.source_filename)}`);
+  const filename = treeBackupFilename({
+    year, semester, grade, subject, menu: '평가영역관리', scope: '성취기준',
+    extension: path.extname(source.source_filename).slice(1),
+  });
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeDownloadName(filename)}`);
   res.sendFile(filepath);
 });
 
@@ -465,7 +469,11 @@ router.get('/domains/source-file', async (req: Request, res: Response) => {
   if (!source?.source_filename) return res.status(404).json({ error: '원본 파일 정보가 없습니다.' });
   const filepath = findUploadedSourceFile(source.source_filename, DOMAIN_UPLOAD_DIR);
   if (!filepath) return res.status(404).json({ error: '원본 파일을 찾을 수 없습니다.' });
-  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeDownloadName(source.source_filename)}`);
+  const filename = treeBackupFilename({
+    year, semester, grade, subject, menu: '평가영역관리', scope: '평가영역',
+    extension: path.extname(source.source_filename).slice(1),
+  });
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${safeDownloadName(filename)}`);
   res.sendFile(filepath);
 });
 
