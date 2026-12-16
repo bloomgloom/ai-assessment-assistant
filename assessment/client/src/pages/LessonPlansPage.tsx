@@ -250,6 +250,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
       await lessonPlansApi.saveSettings(selected, settings as any);
       if (settings.record_mode === 'app') await lessonPlansApi.savePlans(selected, rows);
       await load(selected);
+      alert('저장되었습니다.');
     } catch (error: any) { alert(error?.response?.data?.error || '저장하지 못했습니다.'); }
     finally { setSaving(false); }
   };

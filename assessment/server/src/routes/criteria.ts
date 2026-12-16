@@ -1,3 +1,4 @@
+import { validateRecordIds } from '../services/recordIds';
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import path from 'path';
@@ -963,6 +964,11 @@ router.put('/comments/bulk', async (req: Request, res: Response) => {
     items: { type: string; title: string; prompt: string; extensions: string; sort_order: number }[];
   };
 
+  try {
+    validateRecordIds(items);
+  } catch (error) {
+    return res.status(400).json({ error: (error as Error).message });
+  }
   await transaction(async () => {
     await execute(
       'DELETE FROM domain_comments WHERE year=? AND semester=? AND grade=? AND subject=? AND domain_name=?', 
@@ -1468,6 +1474,7 @@ router.post('/domain-config/upload', tempUpload.single('file'), async (req: Requ
       });
     }
 
+    validateRecordIds(commentsRows);
     await transaction(async () => {
       await execute('DELETE FROM domain_comments WHERE year=? AND semester=? AND grade=? AND subject=? AND domain_name=?', [year, semester, grade, subject, domainName]);
       await execute('DELETE FROM domain_eval WHERE year=? AND semester=? AND grade=? AND subject=? AND domain_name=?', [year, semester, grade, subject, domainName]);

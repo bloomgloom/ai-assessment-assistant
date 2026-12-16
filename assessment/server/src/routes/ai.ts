@@ -1,3 +1,4 @@
+import { recordKey } from '../services/recordIds';
 import { Router, Request, Response } from 'express';
 import fs from 'fs';
 import { execute, queryAll, queryOne } from '../services/db';
@@ -106,20 +107,8 @@ function scoringSchemaKeys(criteria: EvalCriterion[]): Array<{ criterion: EvalCr
 }
 
 function commentsSchemaKeys(criteria: CommentsCriterion[]): Array<{ criterion: CommentsCriterion; key: string }> {
-  const used = new Map<string, number>();
-  return criteria
-    .filter((item) =>
-      item.type !== '성취기준' &&
-      item.type !== '공통' &&
-      item.type !== '종합' &&
-      item.type !== '세특'
-    )
-    .map((criterion) => {
-      const base = schemaKeySegment(criterion.title || criterion.type);
-      const count = used.get(base) || 0;
-      used.set(base, count + 1);
-      return { criterion, key: count === 0 ? base : `${base}_${count + 1}` };
-    });
+  return criteria.filter(item => item.type === '항목')
+    .map(criterion => ({ criterion, key: recordKey(criterion) }));
 }
 
 function formatStandardReference(code: unknown, content: unknown): string {
@@ -445,14 +434,6 @@ function buildScoringContent(result: string, criteria: EvalCriterion[]): string 
 }
 
 function buildCommentsContent(result: string, criteria: CommentsCriterion[]): string {
-  const items = criteria.filter(item =>
-    item.type !== '성취기준' &&
-    item.type !== '공통' &&
-    item.type !== '종합' &&
-    item.type !== '세특'
-  );
-  if (items.length === 0) return JSON.stringify({ text: result.trim() });
-
   let parsed: unknown;
   try {
     parsed = parseFirstJson<unknown>(result, 'object');
@@ -462,30 +443,13 @@ function buildCommentsContent(result: string, criteria: CommentsCriterion[]): st
   }
 
   const content: Record<string, string> = {};
-  const byTitle = new Map<string, unknown>();
-  if (Array.isArray(parsed)) {
-    parsed.forEach((value, index) => {
-      if (!value || typeof value !== 'object') return;
-      const obj = value as { title?: unknown; type?: unknown };
-      const title = String(obj.title ?? obj.type ?? '').trim();
-      if (title) byTitle.set(title, value);
-      if (items[index]?.title && !byTitle.has(items[index].title)) byTitle.set(items[index].title, value);
-    });
-  } else if (parsed && typeof parsed === 'object') {
-    const obj = parsed as Record<string, unknown>;
-    commentsSchemaKeys(criteria).forEach(({ criterion, key }) => {
-      const value = obj[key] ?? obj[criterion.title] ?? obj[criterion.type];
-      if (value !== undefined) byTitle.set(criterion.title, value);
-    });
-  }
-
   const missing: string[] = [];
-  items.forEach((criterion) => {
-    const value = byTitle.get(criterion.title) ?? byTitle.get(criterion.type);
+  commentsSchemaKeys(criteria).forEach(({ criterion, key }) => {
+    const value = (parsed as Record<string, unknown> | null)?.[key];
     const text = value && typeof value === 'object'
       ? String((value as { text?: unknown; content?: unknown }).text ?? (value as { content?: unknown }).content ?? '').trim()
       : String(value ?? '').trim();
-    content[criterion.title] = text;
+    content[key] = text;
     if (!text) missing.push(criterion.title);
   });
   if (missing.length) {
@@ -496,12 +460,7 @@ function buildCommentsContent(result: string, criteria: CommentsCriterion[]): st
 }
 
 function hasStructuredCommentsCriteria(criteria: CommentsCriterion[]): boolean {
-  return criteria.some(item =>
-    item.type !== '성취기준' &&
-    item.type !== '공통' &&
-    item.type !== '종합' &&
-    item.type !== '세특'
-  );
+  return criteria.some(item => item.type === '항목');
 }
 
 function buildEnvelopeContents(
@@ -530,7 +489,7 @@ function buildEnvelopeContents(
       contents.commentsContent = buildCommentsContent(JSON.stringify(commentsValue ?? {}), commentsCriteria);
     } else {
       contents.commentsContent = JSON.stringify({
-        text: String(typeof commentsValue === 'string' ? commentsValue : ((commentsValue as { text?: unknown } | undefined)?.text ?? '')).trim(),
+        rec_default: String(typeof commentsValue === 'string' ? commentsValue : ((commentsValue as { text?: unknown } | undefined)?.text ?? '')).trim(),
       });
     }
   }
@@ -676,7 +635,7 @@ function appendStandardReferenceBlock(parts: string[], commentsCriteria: Comment
 
 function structuredRecordCriteria(commentsCriteria: CommentsCriterion[]) {
   const commonCriterion = commentsCriteria.find((c) => c.type === '공통');
-  const regularCriteria = commentsCriteria.filter((c) => !['성취기준', '공통', '종합', '세특'].includes(c.type));
+  const regularCriteria = commentsCriteria.filter(c => c.type === '항목');
   const hasRecordCriterion = regularCriteria.some((item) => item.prompt?.trim());
   return { commonCriterion, regularCriteria, hasRecordCriterion };
 }
@@ -686,7 +645,7 @@ function appendRecordCriteriaBlocks(parts: string[], commentsCriteria: CommentsC
   const { commonCriterion, regularCriteria, hasRecordCriterion } = structuredRecordCriteria(commentsCriteria);
   if (commonCriterion?.prompt) parts.push(`[기록 공통 기준]\n${commonCriterion.prompt}\n---`);
   for (const item of regularCriteria) {
-    if (item.prompt) parts.push(`[기록 항목: ${item.title || item.type}]\n${item.prompt}\n---`);
+    if (item.prompt) parts.push(`[기록 항목: ${item.title || item.type}, 응답 키: ${recordKey(item)}]\n${item.prompt}\n---`);
   }
   return hasRecordCriterion;
 }
@@ -707,16 +666,18 @@ async function appendComprehensiveCommentsBlocks(parts: string[], studentSpecifi
   if (domainSummaries.length) {
     studentSpecificParts.push('[학생별 영역별 수행 요약]');
     for (const ds of domainSummaries) {
-      let text = ds.content;
+      const criteria = await getDomainCommentsCriteria(classContext, ds.domain);
+      const labels = new Map(criteria.filter(c => c.type === '항목').map(c => [recordKey(c), c.title]));
+      if (!labels.size) labels.set('rec_default', '기록');
+      let text: string;
       try {
         const parsed = JSON.parse(ds.content) as Record<string, unknown>;
-        text = parsed.text
-          ? String(parsed.text)
-          : Object.entries(parsed)
-              .filter(([key]) => !key.startsWith('__'))
-              .map(([key, value]) => `[${key}]\n${String(value ?? '')}`)
-              .join('\n\n');
-      } catch { /* use raw */ }
+        text = Object.entries(parsed)
+          .filter(([key]) => labels.has(key))
+          .map(([key, value]) => `[${labels.get(key)}]\n${String(value ?? '')}`)
+          .join('\n\n');
+      } catch { continue; }
+      if (!text) continue;
       studentSpecificParts.push(`[${ds.domain}]\n${text}\n---`);
     }
   }

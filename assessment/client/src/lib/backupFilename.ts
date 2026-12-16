@@ -25,7 +25,7 @@ function compactAreaName(value: string): string {
   const trailing = characters.slice(-9).join('');
   const first = characters[10] === ' ' ? leading : leading.replace(/ +\S+$/, '');
   const last = characters.at(-10) === ' ' ? trailing : trailing.replace(/^\S+ +/, '');
-  return `${first.trimEnd()} ... ${last.trimStart()}`;
+  return `${first.trimEnd()}-${last.trimStart()}`;
 }
 
 export function treeBackupFilename(options: TreeBackupFilenameOptions): string {

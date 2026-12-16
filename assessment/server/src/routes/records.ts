@@ -1,3 +1,4 @@
+import { backupItemKey, isDomainRecord, isRecordId, recordKey } from '../services/recordIds';
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import path from 'path';
@@ -31,6 +32,20 @@ function headerMap(row: ExcelJS.Row): Record<string, number> {
   const map: Record<string, number> = {};
   row.eachCell((cell, col) => { map[cellText(cell.value)] = col; });
   return map;
+}
+
+async function recordCriteriaByDomain(classId: number) {
+  type Item = { domain_name: string; type: string; title: string; extensions: string };
+  const items = await queryAll<Item>(`SELECT d.domain_name,d.type,d.title,d.extensions FROM domain_comments d
+    JOIN classes c USING(year,semester,grade,subject)
+    WHERE c.id=? AND d.type='항목' ORDER BY d.sort_order,d.id`, [classId]);
+  const grouped = new Map<string, Item[]>();
+  for (const item of items) {
+    const list = grouped.get(item.domain_name) || [];
+    list.push(item);
+    grouped.set(item.domain_name, list);
+  }
+  return grouped;
 }
 
 function parseGeneratedContentValue(contentType: string, content: string): Array<{ item: string; value: string }> {
@@ -462,10 +477,17 @@ router.get('/export-full/:classId', async (req: Request, res: Response) => {
   students.forEach(student => studentsSheet.addRow([student.student_num, student.name]));
 
   const contentSheet = wb.addWorksheet('내용');
-  contentSheet.addRow(['student_num', 'name', 'content_type', 'domain', 'item', 'value', 'updated_at']);
+  const criteria = await recordCriteriaByDomain(classId);
+  contentSheet.addRow(['student_num', 'name', 'content_type', 'domain', 'item', 'value', 'updated_at', 'record_id']);
   for (const row of rows) {
     for (const parsed of parseGeneratedContentValue(row.content_type, row.content)) {
-      contentSheet.addRow([row.student_num, row.name, row.content_type, row.domain, parsed.item, parsed.value, row.updated_at]);
+      const record = isDomainRecord(row.content_type, row.domain);
+      const id = record && isRecordId(parsed.item) ? parsed.item : '';
+      if (record && !id && !parsed.item.startsWith('__')) continue;
+      const item = id ? criteria.get(row.domain)?.find(i => recordKey(i) === id) : undefined;
+      const label = item?.title || (id === 'rec_default' ? '기록' : parsed.item);
+      contentSheet.addRow([row.student_num, row.name, row.content_type, row.domain, label,
+        parsed.value, row.updated_at, id]);
     }
   }
 
@@ -496,11 +518,45 @@ router.get('/export-full/:classId', async (req: Request, res: Response) => {
   res.send(buffer);
 });
 
+function readBackupContent(wb: ExcelJS.Workbook) {
+  const sheet = wb.getWorksheet('내용');
+  if (!sheet) throw new Error('"내용" 시트를 찾을 수 없습니다.');
+  const h = headerMap(sheet.getRow(1));
+  const grouped = new Map<string, {
+    studentNum: string; contentType: string; domain: string; items: Record<string, unknown>;
+  }>();
+  sheet.eachRow((row, rowNum) => {
+    if (rowNum === 1) return;
+    const studentNum = cellText(row.getCell(h.student_num).value);
+    const contentType = cellText(row.getCell(h.content_type).value);
+    const domain = cellText(row.getCell(h.domain).value);
+    if (!studentNum || !contentType || !domain) return;
+    const id = h.record_id ? cellText(row.getCell(h.record_id).value) : '';
+    const label = cellText(row.getCell(h.item).value);
+    const item = backupItemKey(contentType, domain, label, id);
+    if (!item) return;
+    const key = JSON.stringify([studentNum, contentType, domain]);
+    const entry = grouped.get(key) || { studentNum, contentType, domain, items: Object.create(null) };
+    if (isDomainRecord(contentType, domain) && Object.hasOwn(entry.items, item)) {
+      throw new Error('같은 학생의 기록 항목 ID가 중복되었습니다.');
+    }
+    const value = cellText(row.getCell(h.value).value);
+    if (item.startsWith('__')) {
+      try { entry.items[item] = JSON.parse(value); } catch { entry.items[item] = value; }
+    } else {
+      entry.items[item] = value;
+    }
+    grouped.set(key, entry);
+  });
+  return grouped;
+}
+
 router.post('/import-full', upload.single('file'), async (req: Request, res: Response) => {
   if (!req.file) return res.status(400).json({ error: '파일이 없습니다.' });
   try {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.readFile(req.file.path);
+    const grouped = readBackupContent(wb);
 
     const metaSheet = wb.getWorksheet('기본정보');
     const meta: Record<string, string> = {};
@@ -563,40 +619,18 @@ router.post('/import-full', upload.single('file'), async (req: Request, res: Res
       [cls.id]
     );
     const studentMap = new Map(students.map(student => [String(student.student_num), student.id]));
-    const sheet = wb.getWorksheet('내용');
-    if (!sheet) return res.status(400).json({ error: '"내용" 시트를 찾을 수 없습니다.' });
-    const h = headerMap(sheet.getRow(1));
-    const grouped = new Map<string, { studentId: number; contentType: string; domain: string; items: Record<string, unknown> }>();
-
-    sheet.eachRow((row, rowNum) => {
-      if (rowNum === 1) return;
-      const studentNum = cellText(row.getCell(h.student_num).value);
-      const studentId = studentMap.get(studentNum);
-      const contentType = cellText(row.getCell(h.content_type).value);
-      const domain = cellText(row.getCell(h.domain).value);
-      const item = cellText(row.getCell(h.item).value);
-      const value = cellText(row.getCell(h.value).value);
-      if (!studentId || !contentType || !domain || !item) return;
-      const key = `${studentId}||${contentType}||${domain}`;
-      const entry = grouped.get(key) || { studentId, contentType, domain, items: {} };
-      if (item.startsWith('__')) {
-        try { entry.items[item] = JSON.parse(value); } catch { entry.items[item] = value; }
-      } else {
-        entry.items[item] = value;
-      }
-      grouped.set(key, entry);
-    });
-
     let saved = 0;
     await transaction(async () => {
       for (const entry of grouped.values()) {
+        const studentId = studentMap.get(entry.studentNum);
+        if (!studentId) continue;
         const content = JSON.stringify(entry.items);
         await execute(`
           INSERT INTO generated_content(student_id, content_type, domain, content, updated_at)
           VALUES(?,?,?,?,datetime('now'))
           ON CONFLICT(student_id, content_type, domain)
           DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at
-        `, [entry.studentId, entry.contentType, entry.domain, content]);
+        `, [studentId, entry.contentType, entry.domain, content]);
         saved++;
       }
       await restoreScoreHistorySheet(wb, studentMap);
@@ -621,40 +655,19 @@ router.post('/import-full/:classId', upload.single('file'), async (req: Request,
     const studentMap = new Map(students.map(student => [String(student.student_num), student.id]));
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.readFile(req.file.path);
-    const sheet = wb.getWorksheet('내용');
-    if (!sheet) return res.status(400).json({ error: '"내용" 시트를 찾을 수 없습니다.' });
-    const h = headerMap(sheet.getRow(1));
-    const grouped = new Map<string, { studentId: number; contentType: string; domain: string; items: Record<string, unknown> }>();
-
-    sheet.eachRow((row, rowNum) => {
-      if (rowNum === 1) return;
-      const studentNum = cellText(row.getCell(h.student_num).value);
-      const studentId = studentMap.get(studentNum);
-      const contentType = cellText(row.getCell(h.content_type).value);
-      const domain = cellText(row.getCell(h.domain).value);
-      const item = cellText(row.getCell(h.item).value);
-      const value = cellText(row.getCell(h.value).value);
-      if (!studentId || !contentType || !domain || !item) return;
-      const key = `${studentId}||${contentType}||${domain}`;
-      const entry = grouped.get(key) || { studentId, contentType, domain, items: {} };
-      if (item.startsWith('__')) {
-        try { entry.items[item] = JSON.parse(value); } catch { entry.items[item] = value; }
-      } else {
-        entry.items[item] = value;
-      }
-      grouped.set(key, entry);
-    });
-
+    const grouped = readBackupContent(wb);
     let saved = 0;
     await transaction(async () => {
       for (const entry of grouped.values()) {
+        const studentId = studentMap.get(entry.studentNum);
+        if (!studentId) continue;
         const content = JSON.stringify(entry.items);
         await execute(`
           INSERT INTO generated_content(student_id, content_type, domain, content, updated_at)
           VALUES(?,?,?,?,datetime('now'))
           ON CONFLICT(student_id, content_type, domain)
           DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at
-        `, [entry.studentId, entry.contentType, entry.domain, content]);
+        `, [studentId, entry.contentType, entry.domain, content]);
         saved++;
       }
       await restoreScoreHistorySheet(wb, studentMap);

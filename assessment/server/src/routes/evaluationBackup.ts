@@ -1,3 +1,4 @@
+import { validateRecordIds } from '../services/recordIds';
 import { createClient, type InStatement } from '@libsql/client';
 import AdmZip from 'adm-zip';
 import ExcelJS from 'exceljs';
@@ -298,6 +299,7 @@ async function restoreArea(book: ExcelJS.Workbook, scope: Scope, entries: Map<st
     }
   }
   const args = areaArgs(scope);
+  validateRecordIds(records.map(row => ({ type: String(row[0]), extensions: String(row[3]) })));
   const normalizedConfig = configLines[0]?.slice(0, config.length) ??
     [`${scope.subject} ${scope.domain}`, '', '', '', 50, 1];
   if (normalizedConfig[2]) githubFetchUrl(String(normalizedConfig[2]));

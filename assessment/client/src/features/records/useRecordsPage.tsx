@@ -1,3 +1,4 @@
+import { recordColumns } from '../../lib/recordTitles';
 import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, type CSSProperties } from 'react';
 import { recordsApi, criteriaApi, classesApi, aiApi, settingsApi, activityApi } from '../../lib/api';
 import { useAiBatchStore } from '../../stores/aiBatchStore';
@@ -41,14 +42,6 @@ function getDomainColumnDefaultWidth(type: string) {
 
 function hasScoringCriteria(items: EvalItem[] | undefined) {
   return !!items?.some(item => item.item_type !== 'formula');
-}
-
-function normalizeRecordCriteriaTitles(items: any[]) {
-  const recordItems = items.filter(item => item.type === '항목');
-  const sourceItems = recordItems.length > 0 ? recordItems : [{ title: '기록' }];
-  return sourceItems.map((item, idx) => ({
-    title: String(item.title || '').trim() || (sourceItems.length === 1 ? '기록' : `기록 ${idx + 1}`),
-  }));
 }
 
 function normalizeStoredValue(value: unknown): string {
@@ -161,7 +154,7 @@ export function useRecordsPage() {
   const [contents, setContents] = useState<Record<string, any>>({});
   const [savedContents, setSavedContents] = useState<Record<string, any>>({});
   const [evalItemsMap, setEvalItemsMap] = useState<Record<string, EvalItem[]>>({});
-  const [commentsItemsMap, setCommentsItemsMap] = useState<Record<string, Array<{ title: string }>>>({});
+  const [commentsItemsMap, setCommentsItemsMap] = useState<Record<string, ReturnType<typeof recordColumns>>>({});
   const [writtenExams, setWrittenExams] = useState<WrittenExam[]>([]);
   const [writtenScores, setWrittenScores] = useState<Record<string, string>>({});
   const [writtenAnswers, setWrittenAnswers] = useState<Record<string, WrittenExamScore['answers']>>({});
@@ -332,12 +325,12 @@ export function useRecordsPage() {
     setEvalItemsMap(eMap);
 
     // Load comments activity items for all domains
-    const siMap: Record<string, Array<{ title: string }>> = {};
+    const siMap: Record<string, ReturnType<typeof recordColumns>> = {};
     const allDoms = [...(subj?.fixedDomains || []), ...(subj?.customDomains || [])];
     await Promise.all(allDoms.map(async (d: any) => {
       try {
         const sr = await criteriaApi.getComments(c.year, c.semester, c.grade, c.subject, d.name);
-        siMap[d.name] = normalizeRecordCriteriaTitles(sr.data as any[]);
+        siMap[d.name] = recordColumns(sr.data);
       } catch { siMap[d.name] = []; }
     }));
     setCommentsItemsMap(siMap);
@@ -1302,12 +1295,12 @@ export function useRecordsPage() {
       : allDomains.filter((d: any) => d.__kind !== 'written' && d.name === domainFilter);
 
     let fi = 0;
-    const domainCols = new Map<string, Array<{ id: string; label: string; type: string; fi: number; itemTitle?: string }>>();
+    const domainCols = new Map<string, Array<{ id: string; label: string; type: string; fi: number; recordKey?: string }>>();
     for (const d of visibleDomains) {
       const isFixed = d.__kind === 'performance';
       const isWritten = d.__kind === 'written';
       const evalList = (evalItemsMap[d.name] || []) as EvalItem[];
-      const cols: Array<{ id: string; label: string; type: string; fi: number; itemTitle?: string }> = [];
+      const cols: Array<{ id: string; label: string; type: string; fi: number; recordKey?: string }> = [];
       if (showScoring && isFixed) {
         cols.push({ id: 'artifact', label: '산출물', type: 'artifact', fi: -1 });
         evalList.filter(e => e.item_type === 'llm').forEach(e =>
@@ -1326,7 +1319,7 @@ export function useRecordsPage() {
         const sitems = commentsItemsMap[d.name] || [];
         if (sitems.length > 0) {
           sitems.forEach((item, i) =>
-            cols.push({ id: `comments_${i}`, label: item.title, type: 'comments_item', fi: fi++, itemTitle: item.title })
+            cols.push({ id: `comments_${i}`, label: item.title, type: 'comments_item', fi: fi++, recordKey: item.key })
           );
         }
       }
@@ -1877,44 +1870,20 @@ export function useRecordsPage() {
                                 </td>
                               );
                             }
-                            if (c.type === 'comments') {
-                              const locked = selectedClass
-                                ? isAiCellLocked(selectedClass.id, s.id, 'comments', d.name)
-                                : false;
-                              const contentKey = `${s.id}_comments_${d.name}`;
-                              const dirty = isContentFieldDirty(contentKey, 'text');
-                              return (
-                                <td key={`${d.name}_comments`} className="group relative border-r align-top p-1"
-                                  style={{ width: w, minWidth: w }}>
-                                  {renderLlmErrorTooltip(domainLlmError)}
-                                  <StableTextarea className={`textarea w-full text-sm disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
-                                    value={commentsData.text || ''}
-                                    onChange={ev => updateContent(s.id, 'comments', 'text', ev.target.value, d.name)}
-                                    disabled={locked}
-                                    data-row={rowIdx} data-col={c.fi}
-                                    onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}
-                                    title={locked ? 'AI 기록 생성 진행 중이라 수정할 수 없습니다.' : undefined}
-                                  />
-                                  {renderCellResizeHandles(s.id, wk, defW)}
-                                </td>
-                              );
-                            }
                             if (c.type === 'comments_item') {
                               const locked = selectedClass
                                 ? isAiCellLocked(selectedClass.id, s.id, 'comments', d.name)
                                 : false;
-                              const itemValue = commentsData[c.itemTitle!]
-                                ?? (c.id === 'comments_0' ? commentsData.text : '')
-                                ?? '';
+                              const itemValue = commentsData[c.recordKey!] ?? '';
                               const contentKey = `${s.id}_comments_${d.name}`;
-                              const dirty = isContentFieldDirty(contentKey, c.itemTitle!);
+                              const dirty = isContentFieldDirty(contentKey, c.recordKey!);
                               return (
                                 <td key={`${d.name}_${c.id}`} className="group relative border-r align-top p-1"
                                   style={{ width: w, minWidth: w }}>
                                   {renderLlmErrorTooltip(domainLlmError)}
                                   <StableTextarea className={`textarea w-full text-sm disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
                                     value={itemValue}
-                                    onChange={ev => updateContent(s.id, 'comments', c.itemTitle!, ev.target.value, d.name)}
+                                    onChange={ev => updateContent(s.id, 'comments', c.recordKey!, ev.target.value, d.name)}
                                     disabled={locked}
                                     data-row={rowIdx} data-col={c.fi}
                                     onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}

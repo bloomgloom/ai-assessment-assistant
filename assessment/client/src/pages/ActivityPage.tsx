@@ -354,6 +354,7 @@ export default function ActivityPage() {
       await Promise.all([loadSettings(), loadTables(rows, selectedDate), loadRoster(classId)]);
       setGeneratedCells(new Set());
       setLlmErrors({});
+      alert('저장되었습니다.');
     } catch (error: any) { alert(error?.response?.data?.error || '활동 기록을 저장하지 못했습니다.'); }
     finally { setSaving(false); }
   };

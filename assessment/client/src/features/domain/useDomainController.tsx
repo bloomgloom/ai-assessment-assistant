@@ -1,3 +1,4 @@
+import { newRecordExtensions } from '../../lib/recordTitles';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { criteriaApi, aiApi, assignmentConfigsApi } from '../../lib/api';
 import { parseFirstJson } from '../../lib/json';
@@ -43,8 +44,8 @@ function compactPromptRows(rows: AiPromptRow[]) {
   return rows.filter(item => item.prompt_key && item.prompt.trim());
 }
 
-function createDefaultCommentsItem(sortOrder = 0): CommentsItem {
-  return { type: '항목', title: '기록', prompt: '', extensions: '', sort_order: sortOrder };
+function createDefaultCommentsItem(sortOrder = 0, recordId?: string): CommentsItem {
+  return { type: '항목', title: '기록', prompt: '', extensions: newRecordExtensions(recordId), sort_order: sortOrder };
 }
 
 function createDefaultCommentsCommonItem(): CommentsItem {
@@ -243,7 +244,7 @@ export function useDomainController() {
       ? [
         ...(hasCommonItem ? [] : [createDefaultCommentsCommonItem()]),
         ...editableComments,
-        ...(hasRecordItem ? [] : [createDefaultCommentsItem(editableComments.length + 1)]),
+        ...(hasRecordItem ? [] : [createDefaultCommentsItem(editableComments.length + 1, 'rec_default')]),
       ]
       : editableComments;
     setCommentsItems(domainComments);
@@ -1264,7 +1265,7 @@ export function useDomainController() {
           title: item.title || '',
           prompt: item.prompt || item.content || '',
           type: '항목',
-          extensions: '',
+          extensions: newRecordExtensions(),
           sort_order: j,
         })),
       ]);

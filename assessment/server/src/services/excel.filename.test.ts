@@ -16,7 +16,7 @@ assert.equal(sheet.getColumn(2).width, 23);
 assert.ok(Number.isFinite(sheet.getColumn(1).width));
 assert.ok(Number.isFinite(sheet.getColumn(2).width));
 
-assert.equal(compactAreaName('실생활 문제를 해결하는 인공지능 프로젝트 제작하기'), '실생활 문제를 ... 프로젝트 제작하기');
+assert.equal(compactAreaName('실생활 문제를 해결하는 인공지능 프로젝트 제작하기'), '실생활 문제를-프로젝트 제작하기');
 assert.equal(treeBackupFilename({
   year: 2026,
   semester: 2,
@@ -33,7 +33,7 @@ assert.equal(treeBackupFilename({
   scope: '실생활 문제를 해결하는 인공지능 프로젝트 제작하기',
   menu: '평가영역관리',
   extension: 'zip',
-}), '평가영역관리_2026_2_2_인공지능 기초_실생활 문제를 ... 프로젝트 제작하기.zip');
+}), '평가영역관리_2026_2_2_인공지능 기초_실생활 문제를-프로젝트 제작하기.zip');
 assert.equal(treeBackupFilename({
   year: 2026,
   semester: 2,
