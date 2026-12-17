@@ -9,7 +9,7 @@ import { BulkImportResultDialog } from '../components/common/BulkImportResultDia
 import { openLessonJournalLinkDialog, subscribeLessonJournalLinkChanged } from '../components/common/LessonJournalLink';
 import { StableTextarea } from '../components/common/StableTextarea';
 import { CompactArtifactCell } from '../components/common/CompactArtifactCell';
-import { ClaudeBatchResultsDialog, type ClaudeBatchResultJob } from '../components/common/ClaudeBatchResultsDialog';
+import { ClaudeBatchResultsDialog } from '../components/common/ClaudeBatchResultsDialog';
 import { RecordsCollapsedTree } from '../features/records/RecordsCollapsedTree';
 import { ACTIVITY_LAST_CLASS_KEY, ACTIVITY_TREE_COLLAPSED_KEY, ACTIVITY_TREE_OPEN_STATES_KEY } from '../features/records/constants';
 import { useRecordsTree } from '../features/records/useRecordsTree';
@@ -58,7 +58,6 @@ export default function ActivityPage() {
   const [linkedSubjects, setLinkedSubjects] = useState<Record<string, boolean>>({});
   const [uploadingCell, setUploadingCell] = useState('');
   const [showBatchResults, setShowBatchResults] = useState(false);
-  const [receivingBatchId, setReceivingBatchId] = useState('');
   const [generatedCells, setGeneratedCells] = useState<Set<string>>(new Set());
   const [llmErrors, setLlmErrors] = useState<Record<string, { error: string; result?: string }>>({});
   const [savedSemesterSummaries, setSavedSemesterSummaries] = useState<Record<number, string>>({});
@@ -510,14 +509,6 @@ export default function ActivityPage() {
       await startActivityBatch(args);
     }
   };
-  const receiveBatchResult = async (job: ClaudeBatchResultJob) => {
-    setReceivingBatchId(job.id);
-    try {
-      const done = await checkClaudeBatchResults(job.id);
-      if (!done) alert('Claude 배치가 아직 서버에서 진행 중입니다.');
-    } catch { alert('배치 결과 확인에 실패했습니다. 잠시 후 다시 시도해 주세요.'); }
-    finally { setReceivingBatchId(''); }
-  };
   const toggleView = (value: ActivityView) => setViews(current => {
     const next = new Set(current);
     if (next.has(value)) {
@@ -713,8 +704,7 @@ export default function ActivityPage() {
       jobs={batchJobs}
       kindLabel={job => job.domains.includes('__ACTIVITY_SEMESTER__') ? '활동 종합' : '활동 기록'}
       domainLabel={job => job.domains.includes('__ACTIVITY_SEMESTER__') ? '학기 전체' : '차시별'}
-      receivingId={receivingBatchId}
-      onReceive={receiveBatchResult}
+      onReceive={checkClaudeBatchResults}
       onClose={() => setShowBatchResults(false)}
     />}
     {result && <BulkImportResultDialog

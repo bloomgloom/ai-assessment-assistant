@@ -772,7 +772,7 @@ async function prepareGenerationForStudent(params: {
 
   const taskInstruction = criteriaSet.mode === '세특'
     ? domain === '__SUBJECT_COMPREHENSIVE__'
-      ? '위 내용을 종합하여 학생의 역량이 잘 드러나도록 과목별 세부능력 및 특기사항을 작성해주세요.'
+      ? '위 세특 기준의 작성 순서에 따라 이 학생의 과목별 세부능력 및 특기사항을 작성해주세요.'
       : '위 기준과 학생 산출물을 분석하여 각 항목에 대응하는 활동 기록을 작성해주세요.'
     : '채점 기준에 따라 학생 산출물을 분석하고, 각 항목의 판단 근거(reason)를 먼저 작성한 뒤 그 근거에 따른 최종 점수(score)를 마지막에 결정해주세요.';
   appendTaskInstruction(parts, taskInstruction);

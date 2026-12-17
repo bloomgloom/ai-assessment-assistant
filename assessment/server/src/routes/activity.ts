@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
-import { execute, queryAll, queryOne, transaction } from '../services/db';
+import { execute, getClient, queryAll, queryOne, transaction } from '../services/db';
 import { ACTIVITY_RECORDS_DIR, TEMP_DIR, ensureDir, moveFileToTrash, resolveStoredPath, restoreTrashedFile, toStoredPath } from '../services/storage';
 import { entriesFromImportSource } from '../services/importEntries';
 import { ArtifactImportService, parseBulkExistingPolicy, preflightArtifactImports, type ArtifactImportResult } from '../services/artifactImportService';
@@ -352,16 +352,24 @@ function originalFilename(filename: string): string {
   return filename.match(/^\d+_[^_]+__\d{4}-\d{2}-\d{2}_\d{4}__(.+)$/)?.[1] || filename;
 }
 
-async function importReflections(buffer: Buffer, student: StudentRow): Promise<number> {
-  const records = parseActivityReflectionCsv(buffer);
+type ActivityImportDb = Pick<ReturnType<typeof getClient>, 'execute'>;
+
+async function importReflections(buffer: Buffer, filename: string, student: StudentRow, db: ActivityImportDb): Promise<number> {
+  let records: ReturnType<typeof parseActivityReflectionCsv>;
+  try {
+    records = parseActivityReflectionCsv(buffer);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${filename} — ${message}`);
+  }
   for (const record of records) {
-    await execute(
-      `INSERT INTO activity_reflections(student_id,activity_date,topic,plus_text,minus_text,interesting_text,updated_at)
+    await db.execute({
+      sql: `INSERT INTO activity_reflections(student_id,activity_date,topic,plus_text,minus_text,interesting_text,updated_at)
        VALUES(?,?,?,?,?,?,datetime('now')) ON CONFLICT(student_id,activity_date) DO UPDATE SET
        topic=excluded.topic,plus_text=excluded.plus_text,minus_text=excluded.minus_text,
        interesting_text=excluded.interesting_text,updated_at=datetime('now')`,
-      [student.id, record.date, record.topic, record.plus, record.minus, record.interesting]
-    );
+      args: [student.id, record.date, record.topic, record.plus, record.minus, record.interesting],
+    });
   }
   return records.length;
 }
@@ -407,14 +415,14 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
       const dateId = dateMap.get(activityDate);
       return dateId ? [{ ...item, student: item.matches[0], activityDate, dateId }] : [];
     });
-    const targetKeys = new Set(preflightTargets.map(item => targetKey(item.student.id, item.dateId)));
-    const existingRows = await queryAll<{ id: number; student_id: number; activity_date_id: number; filepath: string }>(
-      `SELECT f.id,f.student_id,f.activity_date_id,f.filepath
+    const targets = new Map(preflightTargets.map(item => [targetKey(item.student.id, item.dateId), item]));
+    const existingRows = await queryAll<{ student_id: number; activity_date_id: number }>(
+      `SELECT f.student_id,f.activity_date_id
        FROM activity_files f JOIN activity_dates d ON d.id=f.activity_date_id
        WHERE d.class_id=?`,
       [cls.id],
     );
-    const existing = existingRows.filter(item => targetKeys.has(targetKey(item.student_id, item.activity_date_id)));
+    const existing = existingRows.filter(item => targets.has(targetKey(item.student_id, item.activity_date_id)));
     const existingCellKeys = new Set(existing.map(item => targetKey(item.student_id, item.activity_date_id)));
     const existingPolicy = parseBulkExistingPolicy(req.body.existingPolicy);
     if (existing.length && !existingPolicy) {
@@ -450,8 +458,10 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
     }
     type ActivityTarget =
       | { kind: 'reflection' }
-      | { kind: 'artifact'; activityDate: string; dateId: number; original: string; previous: boolean };
+      | { kind: 'artifact'; activityDate: string; dateId: number };
     let reflections = 0;
+    let importDb: ActivityImportDb = getClient();
+    const replacedCellKeys = new Set<string>();
     const newPaths: string[] = [];
     const importer = new ArtifactImportService<StudentRow, ActivityTarget>(students, {
       include: includeEntry,
@@ -465,51 +475,64 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
         if (existingPolicy === 'skip' && cellHasExisting) {
           return { kind: 'result', result: { path: context.path, status: 'unchanged', ...resultStudent(context.student), date: activityDate, filename: context.filename, reason: '기존 산출물을 유지하고 새 파일을 건너뛰었습니다.' } };
         }
-        const same = await queryOne<{ id: number }>('SELECT id FROM activity_files WHERE student_id=? AND activity_date_id=? AND filename=?', [context.student.id, dateId, context.filename]);
-        if (same && !existingPolicy) return { kind: 'result', result: { path: context.path, status: 'unchanged', ...resultStudent(context.student), date: activityDate, filename: context.filename } };
-        const original = originalFilename(context.filename);
-        const previous = !!await queryOne<{ id: number }>('SELECT id FROM activity_files WHERE student_id=? AND activity_date_id=? AND original_filename=? LIMIT 1', [context.student.id, dateId, original]);
-        return { kind: 'read', target: { kind: 'artifact', activityDate, dateId, original, previous: existingPolicy === 'replace' ? cellHasExisting : previous && existingPolicy !== 'append' } };
+        return { kind: 'read', target: { kind: 'artifact', activityDate, dateId } };
       },
       store: async context => {
         if (context.target.kind === 'reflection') {
-          const count = await importReflections(context.buffer, context.student);
+          const count = await importReflections(context.buffer, context.filename, context.student, importDb);
           reflections += count;
           return { path: context.path, status: 'reflection', ...resultStudent(context.student), reason: `${count}개 성찰 반영` };
         }
         const targetDir = path.join(ACTIVITY_DIR, String(cls.year), String(cls.semester), String(cls.grade), safeSegment(cls.subject), safeSegment(cls.room), context.target.activityDate);
         ensureDir(targetDir);
         const targetPath = path.join(targetDir, `${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeSegment(context.filename)}`);
-        fs.writeFileSync(targetPath, context.buffer);
+        fs.writeFileSync(targetPath, context.buffer, { flag: 'wx' });
+        const original = originalFilename(context.filename);
+        const extension = path.extname(context.filename);
+        const stem = path.basename(context.filename, extension);
+        let filename = context.filename;
         try {
-          await execute(
-            `INSERT INTO activity_files(student_id,activity_date_id,filename,original_filename,filepath,mime_type,size)
-             VALUES(?,?,?,?,?,?,?)`,
-            [context.student.id, context.target.dateId, context.filename, context.target.original, toStoredPath(targetPath), mimeType(context.filename), context.buffer.length]
-          );
+          for (let copy = 2; ; copy += 1) {
+            const inserted = await importDb.execute({
+              sql: `INSERT INTO activity_files(student_id,activity_date_id,filename,original_filename,filepath,mime_type,size)
+               VALUES(?,?,?,?,?,?,?) ON CONFLICT(student_id,activity_date_id,filename) DO NOTHING`,
+              args: [context.student.id, context.target.dateId, filename, original, toStoredPath(targetPath), mimeType(context.filename), context.buffer.length],
+            });
+            if (inserted.rowsAffected) break;
+            filename = `${stem} (${copy})${extension}`;
+          }
         } catch (error) {
           try { fs.unlinkSync(targetPath); } catch {}
           throw error;
         }
-        newPaths.push(targetPath);
-        return { path: context.path, status: context.target.previous ? 'updated' : 'added', ...resultStudent(context.student), date: context.target.activityDate, filename: context.filename };
+        if (existingPolicy === 'replace') newPaths.push(targetPath);
+        const replaced = replacedCellKeys.has(targetKey(context.student.id, context.target.dateId));
+        return { path: context.path, status: replaced ? 'updated' : 'added', ...resultStudent(context.student), date: context.target.activityDate, filename };
       },
     });
     const movedFiles: Array<{ trashPath: string; originalFilepath: string }> = [];
     let imported;
-    if (existingPolicy === 'replace' && existing.length) {
+    if (existingPolicy === 'replace') {
+      const replacement = await getClient().transaction('write');
+      importDb = replacement;
       try {
-        imported = await transaction(async () => {
-          const result = await importer.run(entries);
-          const failed = result.results.find(item => item.status === 'read_error');
-          if (failed) throw new Error(failed.reason || '새 산출물 파일을 저장하지 못했습니다.');
-          for (const item of existing) {
-            const trashPath = moveFileToTrash(item.filepath, 'bulk-replaced-activity-artifacts');
-            if (trashPath) movedFiles.push({ trashPath, originalFilepath: item.filepath });
-          }
-          await execute(`DELETE FROM activity_files WHERE id IN (${existing.map(() => '?').join(',')})`, existing.map(item => item.id));
-          return result;
-        });
+        const replacedPaths = new Set<string>();
+        for (const [key, { student, dateId }] of targets) {
+          const removed = await replacement.execute({
+            sql: 'DELETE FROM activity_files WHERE student_id=? AND activity_date_id=? RETURNING filepath',
+            args: [student.id, dateId],
+          });
+          if (removed.rows.length) replacedCellKeys.add(key);
+          for (const row of removed.rows) replacedPaths.add(String(row.filepath));
+        }
+        imported = await importer.run(entries);
+        const failed = imported.results.find(item => item.status === 'read_error');
+        if (failed) throw new Error(failed.reason || '새 산출물 파일을 저장하지 못했습니다.');
+        for (const filepath of replacedPaths) {
+          const trashPath = moveFileToTrash(filepath, 'bulk-replaced-activity-artifacts');
+          if (trashPath) movedFiles.push({ trashPath, originalFilepath: filepath });
+        }
+        await replacement.commit();
       } catch (error) {
         for (const newPath of newPaths) {
           try { if (fs.existsSync(newPath)) fs.unlinkSync(newPath); } catch {}
@@ -518,6 +541,8 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
           try { restoreTrashedFile(moved.trashPath, moved.originalFilepath); } catch {}
         }
         throw error;
+      } finally {
+        replacement.close();
       }
     } else {
       imported = await importer.run(entries);
@@ -657,15 +682,22 @@ async function buildDailyActivityPrompt(
     `[차시 계획]\n내용: ${plan?.content || '미기록'}\n메모: ${plan?.memo || '미기록'}`,
     `[해당 날짜의 수업 진행]\n진도: ${date.progress || '미기록'}\n일지: ${date.journal || '미기록'}`,
   ].filter(Boolean);
-  const files = await queryAll<ArtifactRow>(
-    'SELECT id,filename,filepath,mime_type FROM activity_files WHERE student_id=? AND activity_date_id=? ORDER BY uploaded_at,id',
+  const files = await queryAll<ArtifactRow & { original_filename: string }>(
+    `SELECT id,filename,original_filename,filepath,mime_type FROM activity_files
+     WHERE student_id=? AND activity_date_id=? ORDER BY uploaded_at,id`,
     [studentId, dateId],
   );
   if (!files.length) throw new Error('학생 산출물이 없습니다.');
   checkSourceArtifacts(originals, date.lesson_no);
   const artifacts = [
     ...originals.map(file => ({ ...file, promptRole: '차시 교재·원본' })),
-    ...files.map(file => ({ ...file, promptRole: '학생 제출물' })),
+    ...files.map(file => ({
+      ...file,
+      promptRole: '학생 제출물',
+      executionFilename: path.extname(file.filename).toLowerCase() === '.csv'
+        ? file.original_filename || undefined
+        : undefined,
+    })),
   ];
   const preparation = await prepareArtifactPromptContents(parts, artifacts, llmSettings);
   checkSourceArtifacts(originals, date.lesson_no);

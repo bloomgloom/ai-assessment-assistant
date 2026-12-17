@@ -31,6 +31,12 @@ async function run(): Promise<void> {
     '다시 읽기: file_001.csv',
   );
 
+  const activityCsv = { ...artifact(3, '20101_가나다__2099-08-11_1000__데이터.csv'), executionFilename: '데이터.csv' };
+  const latestCsv = { ...artifact(4, '20101_가나다__2099-08-11_1100__데이터.csv'), executionFilename: '데이터.csv' };
+  const activityMapper = createArtifactPrivacyMapper([activityCsv, latestCsv, code]);
+  assert.equal(activityMapper.sanitizeText(`pd.read_csv('${latestCsv.executionFilename.normalize('NFD')}')`), "pd.read_csv('file_002.csv')");
+  assert.equal(activityMapper.sanitizeText(latestCsv.filename), 'file_002.csv');
+
   assert.deepEqual(
     artifactIntroStripOptions({ artifactStripIntroBlocks: true, pdfRedactionTopCm: 0 }),
     { skipFirstTableRow: true, skipFirstMarkdownCell: true },

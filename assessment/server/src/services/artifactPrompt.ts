@@ -1,14 +1,12 @@
 import fs from 'fs';
 import { extractHwpxText } from './hwpx';
 import { imageFileToAttachment, pdfToRedactedJpegAttachments } from './visionArtifacts';
-import { buildNotebookExecutionEvidence, buildPythonFileExecutionEvidence, buildTabularDataEvidence } from './artifactEvidence';
+import { artifactExecutionFiles, buildNotebookExecutionEvidence, buildPythonFileExecutionEvidence, buildTabularDataEvidence, type EvidenceArtifact } from './artifactEvidence';
 import { resolveStoredPath } from './storage';
 import type { LLMImageAttachment, LLMSettings } from './llm';
 
-export interface ArtifactRow {
+export interface ArtifactRow extends EvidenceArtifact {
   id: number;
-  filename: string;
-  filepath: string;
   mime_type: string;
   promptRole?: string;
 }
@@ -59,18 +57,21 @@ export function createArtifactPrivacyMapper(artifacts: ArtifactRow[]): ArtifactP
 
   for (const artifact of artifacts) anonymize(artifact.filename);
 
-  const knownFilenameVariants = artifacts
-    .flatMap((artifact) => {
-      const filename = artifact.filename;
-      return [filename, filename.normalize('NFC'), filename.normalize('NFD')];
-    })
+  const executionReferences = new Map<string, string>();
+  for (const [filename, artifact] of artifactExecutionFiles(artifacts)) {
+    if (artifact.executionFilename) executionReferences.set(filename, anonymize(artifact.filename));
+  }
+  const anonymizeReference = (reference: string) => executionReferences.get(reference.normalize('NFC')) ?? anonymize(reference);
+
+  const knownFilenameVariants = [...artifacts.map(artifact => artifact.filename), ...executionReferences.keys()]
+    .flatMap(filename => [filename, filename.normalize('NFC'), filename.normalize('NFD')])
     .filter((filename, index, filenames) => filename && filenames.indexOf(filename) === index)
     .sort((left, right) => right.length - left.length);
 
   const replaceKnownFilenames = (text: string): string => {
     let sanitized = text;
     for (const filename of knownFilenameVariants) {
-      sanitized = sanitized.split(filename).join(anonymize(filename));
+      sanitized = sanitized.split(filename).join(anonymizeReference(filename));
     }
     return sanitized;
   };
@@ -83,12 +84,12 @@ export function createArtifactPrivacyMapper(artifacts: ArtifactRow[]): ArtifactP
       return replaceKnownFilenames(text)
         .replace(QUOTED_TEXT_PATTERN, (_match, quote: string, content: string) => {
           const sanitizedContent = content.replace(UNQUOTED_FILE_REFERENCE_PATTERN, (_contentMatch, reference: string) => {
-            return anonymize(reference);
+            return anonymizeReference(reference);
           });
           return `${quote}${sanitizedContent}${quote}`;
         })
         .replace(UNQUOTED_FILE_REFERENCE_PATTERN, (_match, reference: string) => {
-          return anonymize(reference);
+          return anonymizeReference(reference);
         });
     },
   };

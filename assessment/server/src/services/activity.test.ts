@@ -1,9 +1,11 @@
 import assert from 'assert';
+import { once } from 'events';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import AdmZip from 'adm-zip';
 import ExcelJS from 'exceljs';
+import express from 'express';
 import { entriesFromFolder, entriesFromImportSource, entriesFromZip } from './importEntries';
 import { WorkbookGateway } from './lessonPlanExcel';
 import { matchStudentsByPath } from './studentMatcher';
@@ -38,6 +40,101 @@ async function createAnonymousJournalFixture(filepath: string) {
   room.getCell('G3').value = { formula: 'F3+1', result: 2 };
   room.getCell('G4').value = { formula: 'XLOOKUP(G3,진도!A:A,진도!B:B)', result: '실습' };
   await workbook.xlsx.writeFile(filepath);
+}
+
+async function testFolderImportWithMatchingFilenames(root: string) {
+  const previousStorage = process.env.APP_STORAGE_DIR;
+  process.env.APP_STORAGE_DIR = path.join(root, 'storage');
+  const { closeDb, execute, initDb, queryAll } = await import('./db');
+  const { resolveStoredPath } = await import('./storage');
+  const { default: activityRouter } = await import('../routes/activity');
+  const app = express();
+  app.use(express.json(), activityRouter);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    await initDb();
+    await execute("INSERT INTO classes(id,year,semester,grade,subject,room) VALUES(1,2099,1,2,'테스트','1')");
+    await execute("INSERT INTO class_students(id,class_id,student_num,name) VALUES(1,1,20101,'가나다')");
+    await execute("INSERT INTO activity_dates(id,class_id,activity_date) VALUES(1,1,'2099-08-11')");
+
+    const folderPath = path.join(root, 'import', '20101_가나다');
+    const filename = '20101_가나다__2099-08-11_1000__제출.txt';
+    const source = path.join(folderPath, filename);
+    fs.mkdirSync(folderPath, { recursive: true });
+    fs.writeFileSync(source, 'initial');
+    const upload = async (existingPolicy?: string) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/1/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderPath, selectedDate: '2099-08-11', existingPolicy }),
+      });
+      const data = await response.json() as { added: number; updated: number; unchanged: number; errorCount: number; error: string };
+      return { status: response.status, data };
+    };
+    const files = () => queryAll<{ filename: string; original_filename: string; filepath: string }>(
+      'SELECT filename,original_filename,filepath FROM activity_files ORDER BY id',
+    );
+    const contents = (rows: Awaited<ReturnType<typeof files>>) => rows.map(row => fs.readFileSync(resolveStoredPath(row.filepath), 'utf8'));
+
+    const first = await upload();
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.added, 1);
+    assert.equal((await upload()).status, 409);
+
+    fs.writeFileSync(source, 'replacement');
+    const replaced = await upload('replace');
+    assert.equal(replaced.status, 200, JSON.stringify(replaced.data));
+    assert.equal(replaced.data.updated, 1);
+    assert.deepEqual(contents(await files()), ['replacement']);
+    assert.equal((await files())[0].filename, filename);
+
+    const subfolder = path.join(folderPath, 'copy');
+    fs.mkdirSync(subfolder);
+    fs.writeFileSync(path.join(subfolder, filename), 'another copy');
+    fs.writeFileSync(source, 'new version');
+    const appended = await upload('append');
+    assert.equal(appended.status, 200, JSON.stringify(appended.data));
+    assert.equal(appended.data.errorCount, 0);
+    assert.equal(appended.data.added, 2);
+    const beforeFailure = await files();
+    assert.deepEqual(beforeFailure.map(row => row.filename), [filename, filename.replace('.txt', ' (2).txt'), filename.replace('.txt', ' (3).txt')]);
+    assert.ok(beforeFailure.every(row => row.original_filename === '제출.txt'));
+    assert.deepEqual(contents(beforeFailure).sort(), ['another copy', 'new version', 'replacement']);
+
+    const skipped = await upload('skip');
+    assert.equal(skipped.data.unchanged, 2);
+    fs.writeFileSync(path.join(folderPath, 'bad.txt'), 'rejected');
+    await execute(`CREATE TRIGGER reject_test_file BEFORE INSERT ON activity_files
+      WHEN NEW.filename='bad.txt' BEGIN SELECT RAISE(ABORT, 'synthetic save failure'); END`);
+    const rejected = await upload('replace');
+    assert.equal(rejected.status, 400);
+    assert.match(rejected.data.error, /synthetic save failure/);
+    assert.deepEqual(await files(), beforeFailure);
+    assert.deepEqual(contents(beforeFailure).sort(), ['another copy', 'new version', 'replacement']);
+    assert.equal(fs.readdirSync(path.dirname(resolveStoredPath(beforeFailure[0].filepath))).length, 3);
+
+    const reflectionFolder = path.join(folderPath, '되돌아보기');
+    fs.mkdirSync(reflectionFolder);
+    fs.writeFileSync(path.join(reflectionFolder, '성찰.csv'), '잘못된,머리글\n값,값');
+    const reflectionResponse = await fetch(`http://127.0.0.1:${address.port}/1/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folderPath }),
+    });
+    assert.equal(reflectionResponse.status, 200);
+    const reflectionImport = await reflectionResponse.json() as { results: { status: string; reason: string }[] };
+    assert.equal(reflectionImport.results.length, 1);
+    assert.equal(reflectionImport.results[0].status, 'read_error');
+    assert.match(reflectionImport.results[0].reason, /성찰\.csv.*머리글이 올바르지 않습니다/);
+  } finally {
+    server.close();
+    closeDb();
+    if (previousStorage === undefined) delete process.env.APP_STORAGE_DIR;
+    else process.env.APP_STORAGE_DIR = previousStorage;
+  }
 }
 
 async function main() {
@@ -196,6 +293,7 @@ async function main() {
       { relativePath: '2099-09-01 설명/나.txt', read: async () => Buffer.from('') },
       { relativePath: '2099-09-02/다.txt', read: async () => Buffer.from('') },
     ]), ['2099-09-01', '2099-09-02']);
+    await testFolderImportWithMatchingFilenames(root);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

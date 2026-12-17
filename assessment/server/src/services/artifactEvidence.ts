@@ -16,6 +16,19 @@ const notebookCacheDir = storagePath('cache', 'artifact-execution');
 export interface EvidenceArtifact {
   filename: string;
   filepath: string;
+  executionFilename?: string;
+}
+
+export function artifactExecutionFiles<T extends EvidenceArtifact>(artifacts: T[]): Map<string, T> {
+  const files = new Map<string, T>();
+  for (const artifact of artifacts) {
+    const name = artifact.executionFilename || artifact.filename;
+    const basename = path.basename(name.normalize('NFC'));
+    if (!basename || basename === '.' || basename === '..') continue;
+    // Activity submissions arrive oldest first, so the latest submission owns its original name.
+    if (artifact.executionFilename || !files.has(basename)) files.set(basename, artifact);
+  }
+  return files;
 }
 
 interface PythonRunResult {
@@ -74,6 +87,7 @@ export async function notebookEvidenceCacheKey(
   for (const artifact of artifacts) {
     hash.update('\0');
     hash.update(artifact.filename.normalize('NFC'));
+    if (artifact.executionFilename) hash.update(`\0executionFilename=${artifact.executionFilename.normalize('NFC')}`);
     hash.update('\0');
     await appendFileHash(hash, artifact.filepath);
   }
@@ -463,12 +477,8 @@ export async function buildTabularDataEvidence(artifact: EvidenceArtifact): Prom
 }
 
 function copyArtifactsToWorkDir(artifacts: EvidenceArtifact[], workDir: string): void {
-  const usedNames = new Set<string>();
-  for (const artifact of artifacts) {
-    const baseName = path.basename(artifact.filename.normalize('NFC'));
-    if (!baseName || usedNames.has(baseName)) continue;
-    usedNames.add(baseName);
-    fs.copyFileSync(artifact.filepath, path.join(workDir, baseName));
+  for (const [filename, artifact] of artifactExecutionFiles(artifacts)) {
+    fs.copyFileSync(artifact.filepath, path.join(workDir, filename));
   }
 }
 

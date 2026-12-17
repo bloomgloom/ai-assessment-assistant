@@ -138,7 +138,7 @@ export function useRecordsHeader({
     type: 'file',
     loading: uploadingFullRecords,
     inputRef: fullRecordsInputRef,
-    accept: '.xlsx,.xls',
+    accept: '.xlsx',
     onChange: handleImportFullRecords,
     disabled: uploadingFullRecords,
     title: '복원',

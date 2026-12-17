@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release/
+/backups/
 server/data/
 server/uploads/
 assessment/server/data/

@@ -6,7 +6,7 @@
 - Build a DMG only when the user explicitly asks for a DMG, disk image, or distribution installer. Use `npm run build:mac:dmg` when the `.app` already exists, or `npm run build:mac` only when the user explicitly requests both the app and DMG.
 - Do not interpret a generic app-build request as authorization to create a DMG.
 - If the requested macOS artifact is ambiguous, default to the `.app` bundle only.
-- When installing a macOS build locally, use `/Applications/AI Assessment Assistant.app` as the install target. If a different version is installed, move its bundle to `/Applications/AI Assessment Assistant Backups` under a unique name ending in `.app.bak`, then move the new bundle from `release` into `/Applications`. If the replacement fails, restore the prior bundle.
+- When installing a macOS build locally, use `~/Applications/AI Assessment Assistant.app` as the install target. If a different version is installed, back it up under the repository's Git-ignored `backups/` directory as `AI Assessment Assistant.app.bak`. Keep the original bundle name and append only `.bak`. Put each backup in a uniquely named subfolder so previous backups are preserved. Then move the new bundle from `release` into `~/Applications`. If the replacement fails, restore the prior bundle.
 - If the `release` app is identical to the installed app, keep the installed bundle in place and remove the duplicate from `release` after comparing their contents.
 
 ## Live user data protection

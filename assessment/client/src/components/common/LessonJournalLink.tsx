@@ -45,7 +45,7 @@ function LessonJournalLinkField({ scope, state, onChange, disabled = false }: {
   const [busy, setBusy] = useState(false);
 
   const chooseFile = async () => {
-    const filepath = await openFilePath([{ name: '수업 일지 엑셀', extensions: ['xlsx', 'xls'] }]);
+    const filepath = await openFilePath([{ name: '수업 일지 엑셀', extensions: ['xlsx'] }]);
     if (filepath === null) return alert('수업 일지 엑셀 연결은 데스크톱 앱에서 사용할 수 있습니다.');
     if (!filepath) return;
     setBusy(true);

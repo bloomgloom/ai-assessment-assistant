@@ -75,7 +75,7 @@ export function useDomainPage() {
       upload: {
         label: DOMAIN_PAGE_TEXT.uploadLabel,
         loading: domain.uploadingDomains,
-        input: <input ref={domain.domainsFileRef} type="file" className="hidden" accept=".xlsx,.xls" onChange={domain.handleDomainsUpload} disabled={domain.uploadingDomains}/>,
+        input: <input ref={domain.domainsFileRef} type="file" className="hidden" accept=".xlsx" onChange={domain.handleDomainsUpload} disabled={domain.uploadingDomains}/>,
       },
       notices: [
         {

@@ -18,7 +18,7 @@ import { StableTextarea } from '../../components/common/StableTextarea';
 import { BulkImportResultDialog } from '../../components/common/BulkImportResultDialog';
 import { useResizableTable } from '../../components/common/useResizableTable';
 import { RecordsFrozenHeader, RecordsFrozenStudentCells, recordsFrozenLayout } from '../../components/common/RecordsTableFrozenColumns';
-import { ClaudeBatchResultsDialog, type ClaudeBatchResultJob } from '../../components/common/ClaudeBatchResultsDialog';
+import { ClaudeBatchResultsDialog } from '../../components/common/ClaudeBatchResultsDialog';
 import { bulkExistingPolicyActions, isExistingArtifactsConflict, type BulkExistingPolicy } from '../../lib/bulkArtifactImport';
 import { hasSaveChanges } from '../../lib/saveChanges';
 import { ScoringReasonPopover } from './ScoringReasonPopover';
@@ -181,7 +181,6 @@ export function useRecordsPage() {
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<number>>(new Set());
   const [deleting, setDeleting] = useState(false);
   const [showClaudeBatchDialog, setShowClaudeBatchDialog] = useState(false);
-  const [receivingClaudeBatchId, setReceivingClaudeBatchId] = useState('');
   const [bulkZipResult, setBulkZipResult] = useState<BulkZipUploadResult | null>(null);
   const [pendingBulkArtifactUpload, setPendingBulkArtifactUpload] = useState<PendingBulkArtifactUpload | null>(null);
 
@@ -1111,16 +1110,6 @@ export function useRecordsPage() {
     if (classClaudeBatchJobs.length) setShowClaudeBatchDialog(true);
   };
 
-  const handleCheckClaudeBatchResults = async (jobId: string) => {
-    setReceivingClaudeBatchId(jobId);
-    try {
-      const done = await checkClaudeBatchResults(jobId);
-      if (!done) alert('Claude 배치가 아직 서버에서 진행 중입니다.');
-    } catch {
-      alert('배치 결과 확인에 실패했습니다. 잠시 후 다시 시도해 주세요.');
-    } finally { setReceivingClaudeBatchId(''); }
-  };
-
   const batchKindLabel = (type: 'scoring' | 'comments' | 'combined' | 'spellcheck', domains: string[]) => {
     if (type === 'spellcheck') return '교정';
     if (domains.includes(SUBJECT_COMPREHENSIVE_DOMAIN)) return '세특';
@@ -1514,7 +1503,7 @@ export function useRecordsPage() {
               ref={recordsUpload.classFilesRef}
               type="file"
               className="hidden"
-              accept=".xlsx,.xls"
+              accept=".xlsx"
               multiple
               onChange={recordsUpload.handleClassFilesUpload}
               disabled={recordsUpload.uploadingFiles}
@@ -1597,11 +1586,10 @@ export function useRecordsPage() {
           {showClaudeBatchDialog && (
             <ClaudeBatchResultsDialog
               subtitle={`${selectedClass.year}학년도 ${selectedClass.semester}학기 ${selectedClass.grade}학년 ${selectedClass.subject} ${selectedClass.room}`}
-              jobs={classClaudeBatchJobs as ClaudeBatchResultJob[]}
+              jobs={classClaudeBatchJobs}
               kindLabel={job => batchKindLabel(job.contentType as 'scoring' | 'comments' | 'combined' | 'spellcheck', job.domains)}
               domainLabel={job => batchDomainLabel(job.domains)}
-              receivingId={receivingClaudeBatchId}
-              onReceive={job => handleCheckClaudeBatchResults(job.id)}
+              onReceive={checkClaudeBatchResults}
               onClose={() => setShowClaudeBatchDialog(false)}
             />
           )}

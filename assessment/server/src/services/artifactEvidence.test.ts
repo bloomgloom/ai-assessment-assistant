@@ -41,12 +41,16 @@ async function run(): Promise<void> {
     const first = await notebookEvidenceCacheKey(notebook, artifacts, 'file_001.ipynb');
     const same = await notebookEvidenceCacheKey(notebook, artifacts, 'file_001.ipynb');
     assert.equal(first, same);
+    const renamed = await notebookEvidenceCacheKey(notebook, [notebook, { ...artifacts[1], executionFilename: 'original.csv' }], 'file_001.ipynb');
+    assert.notEqual(first, renamed);
     fs.writeFileSync(dataPath, 'a\n2\n');
     const changed = await notebookEvidenceCacheKey(notebook, artifacts, 'file_001.ipynb');
     assert.notEqual(first, changed);
 
     if (process.env.RUN_NOTEBOOK_INTEGRATION_TEST === '1') {
       const notebookWithError = path.join(dir, 'continue-after-error.ipynb');
+      const latestDataPath = path.join(dir, 'latest.csv');
+      fs.writeFileSync(latestDataPath, 'a\n42\n');
       fs.writeFileSync(notebookWithError, JSON.stringify({
         nbformat: 4,
         nbformat_minor: 5,
@@ -54,15 +58,20 @@ async function run(): Promise<void> {
         cells: [
           { cell_type: 'code', execution_count: null, metadata: {}, outputs: [], source: ['raise ValueError("student error")'] },
           { cell_type: 'code', execution_count: null, metadata: {}, outputs: [], source: ['import os\nprint("flag=" + os.environ.get("AI_ASSESSMENT_TEST_INPUT", ""))'] },
-          { cell_type: 'code', execution_count: null, metadata: {}, outputs: [], source: ['print("continued")'] },
+          { cell_type: 'code', execution_count: null, metadata: {}, outputs: [], source: ['from pathlib import Path\nprint("continued with " + Path("data.csv").read_text().splitlines()[1])'] },
         ],
       }));
       const notebookArtifact = { filename: 'continue-after-error.ipynb', filepath: notebookWithError };
-      const notebookEvidence = await runtime.buildNotebookExecutionEvidence(notebookArtifact, [notebookArtifact], 'file_001.ipynb');
+      const notebookEvidence = await runtime.buildNotebookExecutionEvidence(notebookArtifact, [
+        notebookArtifact,
+        { filename: 'submitted_data.csv', executionFilename: 'data.csv', filepath: dataPath },
+        { filename: 'resubmitted_data.csv', executionFilename: 'data.csv', filepath: latestDataPath },
+      ], 'file_001.ipynb');
       assert.equal(notebookEvidence.executionSucceeded, true, notebookEvidence.executionError || notebookEvidence.text);
       assert.match(notebookEvidence.text, /ValueError: student error/);
       assert.match(notebookEvidence.text, /flag=1/);
-      assert.match(notebookEvidence.text, /continued/);
+      assert.match(notebookEvidence.text, /continued with 42/);
+      assert.doesNotMatch(notebookEvidence.text, /FileNotFoundError/);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
