@@ -1,5 +1,5 @@
 import { ChangeEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, CalendarRange, Plus, School, Sparkles, Trash2 } from 'lucide-react';
+import { BookOpen, CalendarRange, Layers, Plus, School, Trash2 } from 'lucide-react';
 import { AiGenerateBox } from '../components/common/AiGenerateBox';
 import { CriteriaEditorPromptView, CriteriaEditorSplit } from '../components/common/CriteriaEditorPanel';
 import { type PageHeaderAction } from '../components/common/PageHeaderActions';
@@ -378,7 +378,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   const planTableWidth = Object.values(planWidths).reduce((sum, width) => sum + width, locked ? 0 : planSelectionWidth);
   const headerActions: PageHeaderAction[] | undefined = selected ? [
     { kind: 'refresh', key: 'refresh', loading: refreshing, disabled: uploading, onClick: handleRefresh, title: '새로고침', ariaLabel: '새로고침' },
-    { kind: 'save', key: 'save', label: saving ? '저장 중...' : '저장', disabled: saving, onClick: handleSave, title: '저장', ariaLabel: '저장' },
+    { kind: 'save', key: 'save', loading: saving, disabled: saving, onClick: handleSave, title: '저장', ariaLabel: '저장' },
     { kind: 'restore', key: 'backup-upload', type: 'file', inputRef: backupInputRef, accept: '.xlsx', onChange: handleBackupUpload, disabled: uploading, title: '복원', ariaLabel: '수업 계획 복원' },
     { kind: 'backup', key: 'backup-download', onClick: handleBackupDownload, title: '백업', ariaLabel: '수업 계획 백업' },
   ] : undefined;
@@ -418,7 +418,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
     tabs={selected ? { value: tab, onChange: (value: LessonTab) => { if (value !== tab && canDiscardChanges()) setTab(value); }, tabs: [
       { value: 'plans', label: '차시 계획', icon: <CalendarRange size={14} />, color: 'green' },
       { value: 'records', label: '기록 기준', icon: <BookOpen size={14} />, color: 'blue' },
-      { value: 'comprehensive', label: '종합 기준', icon: <Sparkles size={14} />, color: 'purple' },
+      { value: 'comprehensive', label: '종합 기준', icon: <Layers size={14} />, color: 'purple' },
     ] } : undefined}
   >
     {embedded && <input ref={backupInputRef} type="file" className="hidden" accept=".xlsx" onChange={handleBackupUpload}/>} 

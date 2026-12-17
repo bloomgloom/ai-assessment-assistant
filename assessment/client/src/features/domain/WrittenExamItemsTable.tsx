@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
+import { ToolbarOverflow } from '../../components/common/ToolbarOverflow';
 import { WrittenStandardChips, writtenStandardsByCode, type WrittenStandard } from './WrittenStandardChips';
 
 export type ItemsRow = { row: number; page: number; height: number; cells: string[] };
@@ -66,21 +67,21 @@ export function WrittenExamItemsTable({ rows, standards, disabled, onRowsChange 
   }
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-gray-50/70">
-    <div className="flex flex-wrap items-center justify-end gap-2 px-2 py-1.5 text-sm">
-      <button type="button" className="btn-secondary text-red-700 disabled:opacity-50" disabled={disabled || selected.size === 0}
+    <ToolbarOverflow className="px-2 py-1.5 text-sm" actionsStart={0} controls={[
+      <button key="delete" type="button" className="btn-secondary text-red-700 disabled:opacity-50" disabled={disabled || selected.size === 0}
         onClick={() => {
           onRowsChange(rows.filter(row => !selected.has(row.row)));
           setSelected(new Set());
-        }}>삭제</button>
-      <label className="flex items-center gap-2 whitespace-nowrap">
+        }}>삭제</button>,
+      <label key="bulk-points" className="flex shrink-0 items-center gap-2">
         배점 일괄 입력
         <input type="number" step="0.1" min={0} className="input w-24 tabular-nums" value={bulkPoints}
           disabled={disabled} onChange={event => setBulkPoints(event.target.value)}/>
-      </label>
-      <button type="button" className="btn-secondary disabled:opacity-50" disabled={disabled || selected.size === 0 || !canApply}
+      </label>,
+      <button key="apply" type="button" className="btn-secondary disabled:opacity-50" disabled={disabled || selected.size === 0 || !canApply}
         onClick={() => onRowsChange(rows.map(row => selected.has(row.row)
           ? { ...row, cells: row.cells.map((value, index) => index === 6 ? bulkPoints : value) } : row))}>적용</button>
-    </div>
+    ]} />
     <div className="min-h-0 flex-1 overflow-auto px-2">
     <table aria-label="문항정보표" className="w-full min-w-[36rem] table-fixed border-separate border-spacing-0 border-l bg-white text-sm">
       <colgroup>{columnWidths.map((width, i) => <col key={i} style={{ width: `${width}%` }}/>)}</colgroup>

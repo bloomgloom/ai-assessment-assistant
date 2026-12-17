@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { PanelLeftClose, PanelLeftOpen, Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import { PageLayout } from '../components/common/PageLayout';
+import { PageTreeToggle } from '../components/common/PageTreeSidebarTitle';
 import { type PageHeaderAction } from '../components/common/PageHeaderActions';
-import { ExecutionModeMenu, HeaderFilterSelect, HeaderImportMenu, HeaderViewToggleGroup } from '../components/common/HeaderViewControls';
+import { ExecutionModeMenu, filterColumnGroups, HeaderColumnFilter, HeaderImportMenu, HeaderViewToggleGroup } from '../components/common/HeaderViewControls';
 import { RecordsFrozenHeader, RecordsFrozenStudentCells, recordsFrozenLayout } from '../components/common/RecordsTableFrozenColumns';
 import { useResizableTable } from '../components/common/useResizableTable';
 import { BulkImportResultDialog } from '../components/common/BulkImportResultDialog';
@@ -16,10 +17,10 @@ import { useRecordsTree } from '../features/records/useRecordsTree';
 import type { ClassItem, RecordsTreeNode } from '../features/records/types';
 import { activityApi, classesApi, lessonPlansApi, type AcademicSubjectScope } from '../lib/api';
 import { openDirectory, saveBlob } from '../lib/desktopFiles';
-import { downloadFilename, treeBackupFilename } from '../lib/backupFilename';
+import { treeBackupFilename } from '../lib/backupFilename';
 import { openArtifactPreview } from '../lib/artifactPreview';
 import { bulkExistingPolicyActions, isExistingArtifactsConflict, type BulkExistingPolicy } from '../lib/bulkArtifactImport';
-import { hasSaveChanges } from '../lib/saveChanges';
+import { useRecordActions } from '../hooks/useRecordActions';
 import { useAiBatchStore, type ActivityGenerationRequest } from '../stores/aiBatchStore';
 import { useRecordsUnsavedStore } from '../stores/recordsUnsavedStore';
 
@@ -50,7 +51,11 @@ export default function ActivityPage() {
   const [views, setViews] = useState<Set<ActivityView>>(() => new Set(['activity']));
   const [result, setResult] = useState<any>(null);
   const [pendingActivityImport, setPendingActivityImport] = useState<PendingActivityImport | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const recordActions = useRecordActions();
+  const editingLocked = recordActions.activeAction === 'save' || recordActions.activeAction === 'restore';
+  const busy = loading || recordActions.activeAction !== null;
+  const saving = recordActions.activeAction === 'save';
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<number>>(new Set());
   const [settings, setSettings] = useState<any>(null);
   const [planRows, setPlanRows] = useState<PlanRow[]>([]);
@@ -61,7 +66,6 @@ export default function ActivityPage() {
   const [generatedCells, setGeneratedCells] = useState<Set<string>>(new Set());
   const [llmErrors, setLlmErrors] = useState<Record<string, { error: string; result?: string }>>({});
   const [savedSemesterSummaries, setSavedSemesterSummaries] = useState<Record<number, string>>({});
-  const [saving, setSaving] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const appliedUpdateCountRef = useRef(0);
   const { tableRef, columnWidths, rowHeights, handleColumnResizeStart, handleRowResizeStart, renderCellResizeHandles } = useResizableTable<number>({ storageKey: 'activity', defaultRowHeight: 80 });
@@ -84,6 +88,7 @@ export default function ActivityPage() {
   const isAiCellLocked = useAiBatchStore(state => state.isCellLocked);
   const batchJobs = useMemo(() => claudeBatchJobs.filter(job => job.classId === classId && job.contentType === 'activity'), [claudeBatchJobs, classId]);
   const batchGenerating = aiBatchJob?.status === 'running' || aiBatchJob?.status === 'stopping';
+  const activityGenerating = batchGenerating && aiBatchJob.classId === classId && aiBatchJob.contentType === 'activity';
 
   const subjectKey = (scope: AcademicSubjectScope) => `${scope.year}:${scope.semester}:${scope.grade}:${scope.subject}`;
   const loadLinkedSubjects = async () => {
@@ -122,28 +127,26 @@ export default function ActivityPage() {
     setRosterStudents(rows);
     return rows;
   };
-  const loadTables = async (targetDates = dates, targetDate = selectedDate, targetClassId = classId) => {
+  const loadTables = async (targetDates: ActivityDate[], targetClassId = classId) => {
     if (!targetClassId) return;
     const draftKeys = new Set(targetDates.filter(row => row.id < 0).map(row => String(row.id)));
     const actualDates = targetDates.filter(row => row.id > 0);
-    const wanted = targetDate === 'all' ? actualDates : actualDates.filter(row => row.activity_date === targetDate);
-    const responses = await Promise.all(wanted.map(row => activityApi.getTable(targetClassId, row.activity_date)));
+    const responses = await Promise.all(actualDates.map(row => activityApi.getTable(targetClassId, row.activity_date)));
     const next: Record<string, StudentRow[]> = Object.fromEntries(responses.map(response => [String(response.data.date.id), response.data.students as StudentRow[]]));
     if (activeClassIdRef.current !== targetClassId) return;
     setTables(current => ({ ...Object.fromEntries(Object.entries(current).filter(([key]) => draftKeys.has(key))), ...next }));
     setSavedTables(structuredClone(next));
-    setSelectedStudentIds(new Set(Object.values(next).flat().filter(student => student.files?.some(file => !file.summarized_at)).map(student => student.id)));
   };
   const refresh = async () => {
     if (!classId) return;
     if (!canDiscardChanges()) return;
     if (isDirty) discardChanges();
-    setBusy(true);
+    setLoading(true);
     try {
       const rows = await loadDates();
-      await Promise.all([loadSettings(), loadTables(rows, selectedDate), loadClaudeBatchJobs(classId), loadRoster(classId)]);
+      await Promise.all([loadSettings(), loadTables(rows), loadClaudeBatchJobs(classId), loadRoster(classId)]);
     } catch (error: any) { alert(error?.response?.data?.error || '활동 기록을 새로고침하지 못했습니다.'); }
-    finally { setBusy(false); }
+    finally { setLoading(false); }
   };
 
   useEffect(() => {
@@ -162,12 +165,19 @@ export default function ActivityPage() {
   useEffect(() => {
     setDates([]); setSavedDates([]); setTables({}); setSavedTables({}); setRosterStudents([]); setSelectedDate('all'); setSettings(null); setPlanRows([]); setShowBatchResults(false); setGeneratedCells(new Set()); setLlmErrors({}); setSavedSemesterSummaries({});
     const item = classes.find(row => row.id === classId);
-    if (classId && item) void Promise.all([loadDates(classId), loadSettings(item), loadClaudeBatchJobs(classId), loadRoster(classId)]);
+    if (!classId || !item) return;
+    setLoading(true);
+    void Promise.all([
+      loadDates(classId).then(rows => loadTables(rows, classId)),
+      loadSettings(item),
+      loadClaudeBatchJobs(classId),
+      loadRoster(classId),
+    ]).catch((error: any) => {
+      if (activeClassIdRef.current === classId) alert(error?.response?.data?.error || '활동 기록을 불러오지 못했습니다.');
+    }).finally(() => {
+      if (activeClassIdRef.current === classId) setLoading(false);
+    });
   }, [classId, classes.length]);
-  useEffect(() => {
-    if (classId && dates.length) void loadTables();
-    else setTables({});
-  }, [classId, selectedDate, dates.filter(row => row.id > 0).map(row => `${row.id}:${row.updated_at || ''}`).join('|')]);
   useEffect(() => subscribeLessonJournalLinkChanged(detail => {
     setLinkedSubjects(current => ({ ...current, [subjectKey(detail.scope)]: detail.linked }));
     if (selectedClass && subjectKey(scopeOf(selectedClass)) === subjectKey(detail.scope)) void loadSettings(selectedClass);
@@ -199,7 +209,7 @@ export default function ActivityPage() {
     return () => window.removeEventListener('beforeunload', handler);
   }, [isDirty]);
 
-  const visibleDates = selectedDate === 'all' ? dates : dates.filter(row => row.activity_date === selectedDate);
+  const visibleDates = filterColumnGroups(dates, selectedDate, date => date.activity_date);
   const students = useMemo(() => {
     const byId = new Map<number, StudentRow>(rosterStudents.map(student => [student.id, student]));
     Object.values(tables).flat().forEach(student => byId.set(student.id, student));
@@ -282,7 +292,7 @@ export default function ActivityPage() {
   };
   const planProgress = (lessonNo: number) => planRows.find(row => Number(row.lessonNo) === Number(lessonNo))?.progress || '';
   const insertDate = (index: number) => {
-    if (excelMode) return;
+    if (excelMode || editingLocked) return;
     const previous = dates[index - 1];
     const following = dates[index];
     let date = previous ? nextDateAfter(previous.activity_date) : following
@@ -305,59 +315,76 @@ export default function ActivityPage() {
       return next;
     }));
   };
-  const saveAll = async () => {
-    if (!classId || saving) return;
-    if (!hasSaveChanges(isDirty)) return;
-    if (dates.some(date => !/^\d{4}-\d{2}-\d{2}$/.test(date.activity_date) || Number(date.lesson_no) <= 0)) return alert('날짜와 차시를 확인해 주세요.');
-    if (new Set(dates.map(date => date.activity_date)).size !== dates.length) return alert('같은 날짜의 수업을 두 번 만들 수 없습니다.');
-    setSaving(true);
-    try {
-      const persistedDates = [...dates];
-      const persistedTables = { ...tables };
-      for (let index = 0; index < persistedDates.length; index += 1) {
-        const date = persistedDates[index];
-        if (date.id < 0) {
-          const { data } = await activityApi.addDate(classId, { date: date.activity_date, lessonNo: date.lesson_no, journal: date.journal });
-          const savedDate = { ...date, id: Number(data.id) };
-          persistedDates[index] = savedDate;
-          persistedTables[String(savedDate.id)] = persistedTables[String(date.id)] || [];
-          delete persistedTables[String(date.id)];
+  const saveAll = () => {
+    if (!classId || loading || uploadingCell || activityGenerating) return;
+    return recordActions.save({
+      hasChanges: isDirty,
+      validate: () => {
+        if (dates.some(date => !/^\d{4}-\d{2}-\d{2}$/.test(date.activity_date) || Number(date.lesson_no) <= 0)) {
+          return '날짜와 차시를 확인해 주세요.';
         }
-        else {
-          const saved = savedDates.find(item => item.id === date.id);
-          if (saved && (saved.activity_date !== date.activity_date || saved.lesson_no !== date.lesson_no || saved.journal !== date.journal)) {
-            await activityApi.updateDate(classId, date.id, { date: date.activity_date, lessonNo: date.lesson_no, journal: date.journal });
+        if (new Set(dates.map(date => date.activity_date)).size !== dates.length) {
+          return '같은 날짜의 수업을 두 번 만들 수 없습니다.';
+        }
+      },
+      persist: async () => {
+        const persistedDates = [...dates];
+        const persistedTables = { ...tables };
+        for (let index = 0; index < persistedDates.length; index += 1) {
+          const date = persistedDates[index];
+          if (date.id < 0) {
+            const { data } = await activityApi.addDate(classId, { date: date.activity_date, lessonNo: date.lesson_no, journal: date.journal });
+            const savedDate = { ...date, id: Number(data.id) };
+            persistedDates[index] = savedDate;
+            persistedTables[String(savedDate.id)] = persistedTables[String(date.id)] || [];
+            delete persistedTables[String(date.id)];
+            // Keep the assigned ID if a later write fails and Save is retried.
+            setDates(current => current.map(row => row.id === date.id ? savedDate : row));
+            setSavedDates(current => [...current, savedDate]);
+            setTables(current => {
+              const next: Record<string, StudentRow[]> = { ...current, [savedDate.id]: current[date.id] || [] };
+              delete next[date.id];
+              return next;
+            });
+          }
+          else {
+            const saved = savedDates.find(item => item.id === date.id);
+            if (saved && (saved.activity_date !== date.activity_date || saved.lesson_no !== date.lesson_no || saved.journal !== date.journal)) {
+              await activityApi.updateDate(classId, date.id, { date: date.activity_date, lessonNo: date.lesson_no, journal: date.journal });
+            }
           }
         }
-      }
-      for (const date of persistedDates) {
-        const currentRows = persistedTables[String(date.id)] || [];
-        const baseline = new Map((savedTables[String(date.id)] || []).map(row => [row.id, row]));
-        for (const row of currentRows) {
-          const saved = baseline.get(row.id);
-          if (!saved || row.summary !== saved.summary) await activityApi.saveSummary(classId, {
-            studentId: row.id, date: date.activity_date, summary: row.summary || '',
-            generated: generatedCells.has(`${row.id}:${date.id}`),
-          });
-          if (!excelMode && (!saved || row.is_absent !== saved.is_absent || row.observation !== saved.observation)) {
-            await activityApi.saveObservation(classId, { studentId: row.id, date: date.activity_date, isAbsent: !!row.is_absent, note: row.observation || '' });
+        for (const date of persistedDates) {
+          const currentRows = persistedTables[String(date.id)] || [];
+          const baseline = new Map((savedTables[String(date.id)] || []).map(row => [row.id, row]));
+          for (const row of currentRows) {
+            const saved = baseline.get(row.id);
+            if (!saved || row.summary !== saved.summary) await activityApi.saveSummary(classId, {
+              studentId: row.id, date: date.activity_date, summary: row.summary || '',
+              generated: generatedCells.has(`${row.id}:${date.id}`),
+            });
+            if (!excelMode && (!saved || row.is_absent !== saved.is_absent || row.observation !== saved.observation)) {
+              await activityApi.saveObservation(classId, { studentId: row.id, date: date.activity_date, isAbsent: !!row.is_absent, note: row.observation || '' });
+            }
           }
         }
-      }
-      for (const [studentId, summary] of Object.entries(currentSemesterSummaries)) {
-        if (summary !== (savedSemesterSummaries[Number(studentId)] || '')) {
-          await activityApi.saveSemesterSummary(classId, { studentId: Number(studentId), summary });
+        for (const [studentId, summary] of Object.entries(currentSemesterSummaries)) {
+          if (summary !== (savedSemesterSummaries[Number(studentId)] || '')) {
+            await activityApi.saveSemesterSummary(classId, { studentId: Number(studentId), summary });
+          }
         }
-      }
-      const rows = await loadDates();
-      await Promise.all([loadSettings(), loadTables(rows, selectedDate), loadRoster(classId)]);
-      setGeneratedCells(new Set());
-      setLlmErrors({});
-      alert('저장되었습니다.');
-    } catch (error: any) { alert(error?.response?.data?.error || '활동 기록을 저장하지 못했습니다.'); }
-    finally { setSaving(false); }
+      },
+      onSaved: async () => {
+        const rows = await loadDates();
+        await Promise.all([loadSettings(), loadTables(rows), loadRoster(classId)]);
+        setGeneratedCells(new Set());
+        setLlmErrors({});
+      },
+      failureMessage: detail => detail || '활동 기록을 저장하지 못했습니다.',
+    });
   };
   const deleteDate = async (date: ActivityDate) => {
+    if (editingLocked) return;
     if (date.id < 0) {
       setDates(current => current.filter(item => item.id !== date.id));
       setTables(current => {
@@ -374,13 +401,13 @@ export default function ActivityPage() {
       await activityApi.deleteDate(classId, date.id);
       setSelectedDate('all');
       const rows = await loadDates();
-      await loadTables(rows, 'all');
+      await loadTables(rows);
     }
     catch (error: any) { alert(error?.response?.data?.error || '날짜를 삭제하지 못했습니다.'); }
   };
   const runActivityImport = async (pending: PendingActivityImport, existingPolicy: BulkExistingPolicy | '' = ''): Promise<void> => {
     if (!classId) return;
-    setBusy(true);
+    setLoading(true);
     try {
       const response = pending.file
         ? await activityApi.importZip(classId, pending.file, pending.selectedDate, pending.allowDateFolders, existingPolicy)
@@ -403,7 +430,7 @@ export default function ActivityPage() {
       }
       alert(data?.error || '산출물을 불러오지 못했습니다.');
     } finally {
-      setBusy(false);
+      setLoading(false);
     }
   };
   const importZip = async (file?: File) => {
@@ -432,7 +459,6 @@ export default function ActivityPage() {
         const tableKey = String(date.id);
         setTables(current => ({ ...current, [tableKey]: (current[tableKey] || []).map(item => item.id === student.id ? refreshed : item) }));
         setSavedTables(current => ({ ...current, [tableKey]: (current[tableKey] || []).map(item => item.id === student.id ? refreshed : item) }));
-        setSelectedStudentIds(current => new Set(current).add(student.id));
       }
     } catch (error: any) {
       alert(error?.response?.data?.error || '학생 산출물을 업로드하지 못했습니다.');
@@ -445,24 +471,27 @@ export default function ActivityPage() {
       await saveBlob(`${selectedClass.year} ${selectedClass.grade}학년 ${selectedClass.subject} 일지.xlsx`, data);
     } catch (error: any) { alert(error?.response?.data?.error || '일지 파일을 다운로드하지 못했습니다.'); }
   };
-  const uploadBackup = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || !selectedClass || !confirm('현재 과목의 수업 계획과 기준을 백업 파일 내용으로 덮어쓰시겠습니까?')) return;
-    setBusy(true);
-    try { await lessonPlansApi.importBackup(scopeOf(selectedClass), file); await refresh(); }
-    catch (error: any) { alert(error?.response?.data?.error || '백업 업로드에 실패했습니다.'); }
-    finally { setBusy(false); }
+  const uploadBackup = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (!selectedClass || loading) {
+      event.target.value = '';
+      return;
+    }
+    return recordActions.restore(event, {
+      confirmation: '현재 과목의 수업 계획과 기준을 백업 파일 내용으로 덮어쓰시겠습니까?',
+      restoreFile: async file => {
+        await lessonPlansApi.importBackup(scopeOf(selectedClass), file);
+        await refresh();
+      },
+      failureMessage: detail => detail || '백업 업로드에 실패했습니다.',
+    });
   };
-  const downloadBackup = async () => {
+  const downloadBackup = () => {
     if (!selectedClass) return;
-    try {
-      const response = await lessonPlansApi.exportBackup(scopeOf(selectedClass), selectedClass.room);
-      await saveBlob(downloadFilename(
-        response.headers['content-disposition'] || '',
-        treeBackupFilename({ ...selectedClass, scope: selectedClass.room, menu: '활동기록관리' })
-      ), response.data);
-    } catch (error: any) { alert(error?.response?.data?.error || '백업 다운로드에 실패했습니다.'); }
+    return recordActions.backup({
+      exportFile: () => lessonPlansApi.exportBackup(scopeOf(selectedClass), selectedClass.room),
+      fallbackFilename: treeBackupFilename({ ...selectedClass, scope: selectedClass.room, menu: '활동기록관리' }),
+      failureMessage: detail => detail || '백업 다운로드에 실패했습니다.',
+    });
   };
   const startRecord = async (requestMode: 'immediate' | 'batch') => {
     if (!classId || !selectedClass) return;
@@ -493,7 +522,8 @@ export default function ActivityPage() {
     ));
     if (hasLockedTarget) return alert('배치 작업 진행중인 셀이 포함되어 있습니다. 해당 배치 결과를 먼저 확인하세요.');
     const label = requests.map(request => request.mode === 'semester' ? '활동 종합' : '활동 기록').join('/');
-    if (!confirm(`${targetStudentIds.length}명 대상 ${label} ${requestMode === 'batch' ? 'Claude 배치 요청' : '생성'}을 실행하시겠습니까?`)) return;
+    const eligibleStudentCount = new Set(requests.flatMap(request => request.targets.map(target => target.studentId))).size;
+    if (!confirm(`${eligibleStudentCount}명 대상 ${label} ${requestMode === 'batch' ? 'Claude 배치 요청' : '생성'}을 실행하시겠습니까?`)) return;
     const args = {
       classId,
       classLabel: `${selectedClass.year}학년도 ${selectedClass.semester}학기 ${selectedClass.grade}학년 ${selectedClass.subject} ${selectedClass.room}`,
@@ -524,18 +554,13 @@ export default function ActivityPage() {
     setLlmErrors({});
   };
   const selectClass = (nextClassId: number) => {
-    if (nextClassId === classId) return;
+    if (nextClassId === classId || editingLocked) return;
     if (!canDiscardChanges()) return;
     discardChanges();
     activeClassIdRef.current = nextClassId;
     setClassId(nextClassId);
+    setSelectedStudentIds(new Set());
     localStorage.setItem(ACTIVITY_LAST_CLASS_KEY, String(nextClassId));
-  };
-  const selectDate = (nextDate: string) => {
-    if (nextDate === selectedDate) return;
-    if (!canDiscardChanges()) return;
-    discardChanges();
-    setSelectedDate(nextDate);
   };
   const deleteSelectedContent = async () => {
     if (!classId || !selectedStudentIds.size) return alert('내용을 삭제할 학생 행을 선택해 주세요.');
@@ -544,18 +569,18 @@ export default function ActivityPage() {
     const selectedViews = [...views];
     const targetDates = visibleDates.filter(date => date.id > 0).map(date => date.activity_date);
     if (!confirm(`선택한 ${selectedStudentIds.size}명의 현재 보기 내용을 삭제하시겠습니까?\n학생, 수업과 산출물 파일은 유지됩니다.`)) return;
-    setBusy(true);
+    setLoading(true);
     try {
       await activityApi.deleteContent(classId, { studentIds: [...selectedStudentIds], dates: targetDates, views: selectedViews });
       const rows = await loadDates();
-      await loadTables(rows, selectedDate);
+      await loadTables(rows);
     } catch (error: any) { alert(error?.response?.data?.error || '선택한 내용을 삭제하지 못했습니다.'); }
-    finally { setBusy(false); }
+    finally { setLoading(false); }
   };
 
   const sidebar = {
     title: '활동 기록 관리', collapsed: recordsTree.collapsed,
-    titleAction: <button type="button" className={`inline-flex h-8 w-8 items-center justify-center rounded border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 ${recordsTree.collapsed ? 'mx-auto' : 'ml-auto'}`} onClick={recordsTree.toggleCollapsed} title={recordsTree.collapsed ? '목록 펼치기' : '목록 접기'} aria-label={recordsTree.collapsed ? '목록 펼치기' : '목록 접기'}>{recordsTree.collapsed ? <PanelLeftOpen size={15}/> : <PanelLeftClose size={15}/>}</button>,
+    footerAction: <PageTreeToggle collapsed={recordsTree.collapsed} onClick={recordsTree.toggleCollapsed} />,
     tree: recordsTree.collapsed ? <RecordsCollapsedTree classes={classes} selectedClassId={classId} getNodeOpen={recordsTree.getNodeOpen} onToggleOpen={recordsTree.toggleNodeOpen} onSelectClass={item => selectClass(item.id)}/> : {
       nodes: recordsTree.tree,
       empty: <p className="py-8 text-center text-xs text-gray-400">채점 기록 관리에 등록된 수업이 없습니다.</p>,
@@ -575,28 +600,30 @@ export default function ActivityPage() {
     },
   };
 
-  const leading = <div className="flex min-w-0 items-center gap-2">
-    <HeaderViewToggleGroup options={([['activity','활동'],['observation','관찰'],['reflection','성찰'],['comprehensive','종합']] as const).map(([value,label]) => ({ value, label, active: views.has(value) }))} onToggle={toggleView}/>
-    <HeaderFilterSelect value={selectedDate} onChange={event => selectDate(event.target.value)} disabled={!views.has('activity') && !views.has('observation') && !views.has('reflection')}><option value="all">전체 날짜 보기</option>{dates.filter(date => date.id > 0).map(date => <option key={date.id} value={date.activity_date}>{date.activity_date} · {date.lesson_no}차시 · {date.progress || '진도 없음'}{date.pending_file_count ? ` · 새 파일 ${date.pending_file_count}개` : ''}</option>)}</HeaderFilterSelect>
-  </div>;
-  const generationLabel = views.size === 1
-    ? views.has('activity') ? '기록' : views.has('comprehensive') ? '작성' : null
-    : null;
+  const hasDateViews = views.has('activity') || views.has('observation') || views.has('reflection');
+  const leading = [
+    <HeaderViewToggleGroup key="views" options={([['activity','활동'],['observation','관찰'],['reflection','성찰'],['comprehensive','종합']] as const).map(([value,label]) => ({ value, label, active: views.has(value) }))} onToggle={toggleView}/>,
+    hasDateViews && (
+      <HeaderColumnFilter key="date-filter" aria-label="활동 날짜 선택" allLabel="전체 날짜 보기" value={selectedDate} onChange={setSelectedDate}>
+        {dates.filter(date => date.id > 0).map(date => <option key={date.id} value={date.activity_date}>{date.activity_date} · {date.lesson_no}차시 · {date.progress || '진도 없음'}{date.pending_file_count ? ` · 새 파일 ${date.pending_file_count}개` : ''}</option>)}
+      </HeaderColumnFilter>
+    ),
+  ];
+  const canGenerate = views.size === 1 && (views.has('activity') || views.has('comprehensive'));
   const headerActions: PageHeaderAction[] = [
     { kind: 'refresh', key: 'refresh', onClick: () => void refresh(), disabled: busy, title: '새로고침', ariaLabel: '새로고침' },
     ...((views.has('activity') || views.has('reflection')) ? [{ kind: 'upload' as const, key: 'artifacts', type: 'custom' as const, render: () => <HeaderImportMenu loading={busy} disabled={busy} onZip={file => importZip(file)} onFolder={folderPath => importFolder(folderPath)}/> }] : []),
-    ...(generationLabel ? [{ kind: 'execute' as const, key: 'record', type: 'custom' as const, render: () => <ExecutionModeMenu label={generationLabel} onImmediate={() => void startRecord('immediate')} onBatch={() => void startRecord('batch')} disabled={busy || batchGenerating} immediateTitle={`즉시 ${generationLabel}`} batchTitle={`배치 ${generationLabel}`}/> }] : []),
-    ...(batchJobs.length ? [{ kind: 'result' as const, key: 'batch-results', label: `결과 (${batchJobs.length})`, onClick: () => setShowBatchResults(true), disabled: busy }] : []),
-    { kind: 'save', key: 'save', label: saving ? '저장 중...' : '저장', onClick: () => void saveAll(), disabled: saving || busy, title: '저장', ariaLabel: '저장' },
+    ...(canGenerate ? [{ kind: 'execute' as const, key: 'record', type: 'custom' as const, render: () => <ExecutionModeMenu label="작성" onImmediate={() => void startRecord('immediate')} onBatch={() => void startRecord('batch')} disabled={busy || batchGenerating} immediateTitle="즉시 작성" batchTitle="배치 작성"/> }] : []),
+    ...(batchJobs.length ? [{ kind: 'result' as const, key: 'batch-results', label: batchJobs.length, title: `배치 결과 (${batchJobs.length})`, onClick: () => setShowBatchResults(true), disabled: busy }] : []),
+    { kind: 'save', key: 'save', loading: saving, onClick: () => void saveAll(), disabled: busy || !!uploadingCell || activityGenerating, title: '저장', ariaLabel: '저장' },
     { kind: 'delete', key: 'delete-content', title: '선택한 행의 내용 삭제', ariaLabel: '선택한 행의 내용 삭제', onClick: () => void deleteSelectedContent(), disabled: busy || !selectedStudentIds.size },
     {
       kind: 'download', key: 'download', title: '활동 기록 다운로드', ariaLabel: '활동 기록 다운로드',
       onClick: () => void downloadJournal(), disabled: !selectedClass,
     },
-    { kind: 'restore', key: 'backup-upload', type: 'file', inputRef: backupInputRef, accept: '.xlsx', onChange: uploadBackup, disabled: busy || !selectedClass, title: '복원', ariaLabel: '활동 기록 복원' },
-    { kind: 'backup', key: 'backup-download', onClick: () => void downloadBackup(), disabled: !selectedClass, title: '백업', ariaLabel: '활동 기록 백업' },
+    { kind: 'restore', key: 'backup-upload', type: 'file', inputRef: backupInputRef, accept: '.xlsx', onChange: uploadBackup, loading: recordActions.activeAction === 'restore', disabled: busy || !selectedClass, title: '복원', ariaLabel: '활동 기록 복원' },
+    { kind: 'backup', key: 'backup-download', onClick: () => void downloadBackup(), loading: recordActions.activeAction === 'backup', disabled: busy || !selectedClass, title: '백업', ariaLabel: '활동 기록 백업' },
   ];
-  const hasDateViews = views.has('activity') || views.has('observation') || views.has('reflection');
   type ActivityColumnKind = 'files' | 'activity' | 'absent' | 'observation' | 'reflection';
   const columnTemplates: Array<{ kind: ActivityColumnKind; label: string; width: number; enabled: boolean }> = [
     { kind: 'files', label: '산출물', width: 56, enabled: views.has('activity') },
@@ -633,10 +660,10 @@ export default function ActivityPage() {
       let content: React.ReactNode = '-';
       const tableKey = String(date.id);
       const savedRow = savedTables[tableKey]?.find(item => item.id === row.id);
-      if (column.kind === 'files') content = <CompactArtifactCell files={row.files || []} pending={pendingFiles} uploading={uploadingCell === `${student.id}:${date.id}`} onPreview={file => openArtifactPreview({ id: file.id, filename: file.filename, source: 'activity' })} onUpload={files => uploadStudentFiles(student, date, files)}/>;
-      if (column.kind === 'activity') content = <div className="records-table-fill-content group/llm-error relative"><StableTextarea className={`textarea w-full disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 ${activityError ? 'border-rose-300 bg-rose-50' : row.summary !== savedRow?.summary ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} disabled={activityCellLocked} title={activityCellLocked ? 'AI 생성 진행 중이라 수정할 수 없습니다.' : undefined} value={row.summary || ''} onChange={event => updateActivitySummary(row.id, date.id, event.target.value)}/>{activityError && <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-80 -translate-x-1/2 rounded-md border border-rose-200 bg-rose-50 p-3 text-left text-xs text-rose-950 shadow-lg group-hover/llm-error:block group-focus-within/llm-error:block"><div className="mb-1 font-semibold text-rose-700">LLM 오류</div><div className="whitespace-pre-wrap">{activityError.error}</div>{activityError.result && <div className="mt-2 whitespace-pre-wrap border-t border-rose-200 pt-2 text-rose-800">{activityError.result}</div>}</div>}</div>;
-      if (column.kind === 'absent') content = <input type="checkbox" checked={!!row.is_absent} disabled={excelMode} onChange={event => setTables(current => ({ ...current, [tableKey]: current[tableKey].map(item => item.id === row.id ? { ...item, is_absent: event.target.checked ? 1 : 0 } : item) }))}/>;
-      if (column.kind === 'observation') content = excelMode ? <span className="whitespace-pre-wrap">{row.observation || '-'}</span> : <StableTextarea className={`textarea w-full disabled:bg-gray-100 disabled:text-gray-400 ${row.observation !== savedRow?.observation ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} disabled={!!row.is_absent} value={row.observation || ''} onChange={event => setTables(current => ({ ...current, [tableKey]: current[tableKey].map(item => item.id === row.id ? { ...item, observation: event.target.value } : item) }))}/>;
+      if (column.kind === 'files') content = <CompactArtifactCell files={row.files || []} pending={pendingFiles} uploading={uploadingCell === `${student.id}:${date.id}`} onPreview={file => openArtifactPreview({ id: file.id, filename: file.filename, source: 'activity' })} onUpload={editingLocked ? undefined : files => uploadStudentFiles(student, date, files)}/>;
+      if (column.kind === 'activity') content = <div className="records-table-fill-content group/llm-error relative"><StableTextarea className={`textarea w-full disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 ${activityError ? 'border-rose-300 bg-rose-50' : row.summary !== savedRow?.summary ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} disabled={activityCellLocked || editingLocked} title={activityCellLocked ? 'AI 생성 진행 중이라 수정할 수 없습니다.' : undefined} value={row.summary || ''} onChange={event => updateActivitySummary(row.id, date.id, event.target.value)}/>{activityError && <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-80 -translate-x-1/2 rounded-md border border-rose-200 bg-rose-50 p-3 text-left text-xs text-rose-950 shadow-lg group-hover/llm-error:block group-focus-within/llm-error:block"><div className="mb-1 font-semibold text-rose-700">LLM 오류</div><div className="whitespace-pre-wrap">{activityError.error}</div>{activityError.result && <div className="mt-2 whitespace-pre-wrap border-t border-rose-200 pt-2 text-rose-800">{activityError.result}</div>}</div>}</div>;
+      if (column.kind === 'absent') content = <input type="checkbox" checked={!!row.is_absent} disabled={excelMode || editingLocked} onChange={event => setTables(current => ({ ...current, [tableKey]: current[tableKey].map(item => item.id === row.id ? { ...item, is_absent: event.target.checked ? 1 : 0 } : item) }))}/>;
+      if (column.kind === 'observation') content = excelMode ? <span className="whitespace-pre-wrap">{row.observation || '-'}</span> : <StableTextarea className={`textarea w-full disabled:bg-gray-100 disabled:text-gray-400 ${row.observation !== savedRow?.observation ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} disabled={!!row.is_absent || editingLocked} value={row.observation || ''} onChange={event => setTables(current => ({ ...current, [tableKey]: current[tableKey].map(item => item.id === row.id ? { ...item, observation: event.target.value } : item) }))}/>;
       if (column.kind === 'reflection') content = row.plus_text || row.minus_text || row.interesting_text
         ? <div className="whitespace-pre-wrap text-xs leading-5"><div><span className="font-medium text-gray-600">Plus:</span> {row.plus_text}</div><div><span className="font-medium text-gray-600">Minus:</span> {row.minus_text}</div><div><span className="font-medium text-gray-600">Interesting:</span> {row.interesting_text}</div></div>
         : <span className="text-gray-300">-</span>;
@@ -655,7 +682,7 @@ export default function ActivityPage() {
           style={{ minHeight: 80, height }}
           value={student.semester_summary || ''}
           onChange={event => updateSemesterSummary(student.id, event.target.value)}
-          disabled={locked}
+          disabled={locked || editingLocked}
           title={locked ? 'AI 생성 진행 중이라 수정할 수 없습니다.' : undefined}
         />
         {error && <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-80 -translate-x-1/2 rounded-md border border-rose-200 bg-rose-50 p-3 text-left text-xs text-rose-950 shadow-lg group-hover/llm-error:block group-focus-within/llm-error:block"><div className="mb-1 font-semibold text-rose-700">LLM 오류</div><div className="whitespace-pre-wrap">{error.error}</div>{error.result && <div className="mt-2 whitespace-pre-wrap border-t border-rose-200 pt-2 text-rose-800">{error.result}</div>}</div>}
@@ -672,13 +699,13 @@ export default function ActivityPage() {
     return <th key={date.id} colSpan={dateColumnCount} className="relative border-b border-r bg-gray-100/50 px-2 py-2 text-left font-normal text-gray-700" style={{ height }}>
     <div className="grid h-full grid-cols-[34px_minmax(112px,1fr)] items-stretch gap-x-1.5 gap-y-1 text-xs" style={{ gridTemplateRows: '28px 28px minmax(28px, 28fr) minmax(48px, 48fr)' }}>
       <span className="text-[11px] text-gray-400">날짜</span>
-      <input type="date" className="input h-full min-h-7 min-w-0 px-1.5 py-0 text-xs disabled:bg-gray-100" disabled={excelMode} value={date.activity_date} onChange={event => updateDate(date.id, { activity_date: event.target.value })}/>
+      <input type="date" className="input h-full min-h-7 min-w-0 px-1.5 py-0 text-xs disabled:bg-gray-100" disabled={excelMode || editingLocked} value={date.activity_date} onChange={event => updateDate(date.id, { activity_date: event.target.value })}/>
       <span className="text-[11px] text-gray-400">차시</span>
-      <input type="number" min="1" className="input h-full min-h-7 w-full min-w-0 px-1.5 py-0 text-xs disabled:bg-gray-100" disabled={excelMode} value={date.lesson_no} onChange={event => updateDate(date.id, { lesson_no: Math.max(1, Number(event.target.value) || 1) })}/>
+      <input type="number" min="1" className="input h-full min-h-7 w-full min-w-0 px-1.5 py-0 text-xs disabled:bg-gray-100" disabled={excelMode || editingLocked} value={date.lesson_no} onChange={event => updateDate(date.id, { lesson_no: Math.max(1, Number(event.target.value) || 1) })}/>
       <span className="text-[11px] text-gray-400">진도</span>
       <div className="h-full min-h-7 min-w-0 overflow-auto rounded border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-600">{date.progress || '진도 없음'}</div>
       <span className="text-[11px] text-gray-400">일지</span>
-      {excelMode ? <div className="h-full min-h-0 overflow-auto whitespace-pre-wrap rounded border border-gray-200 bg-gray-50 px-2 py-1">{date.journal || '-'}</div> : <StableTextarea className="textarea h-full min-h-0 w-full resize-none px-2 py-1 text-xs" value={date.journal || ''} onChange={event => updateDate(date.id, { journal: event.target.value })}/>} 
+      {excelMode ? <div className="h-full min-h-0 overflow-auto whitespace-pre-wrap rounded border border-gray-200 bg-gray-50 px-2 py-1">{date.journal || '-'}</div> : <StableTextarea className="textarea h-full min-h-0 w-full resize-none px-2 py-1 text-xs" value={date.journal || ''} disabled={editingLocked} onChange={event => updateDate(date.id, { journal: event.target.value })}/>}
     </div>
     <div className="records-table-column-resize-handle absolute inset-y-0 right-0 z-20 cursor-col-resize" title="드래그하여 수업 열 너비 조절" onMouseDown={event => handleColumnResizeStart(event, lastColumnKey, lastColumnWidth)}/>
     <div className="records-table-row-resize-handle absolute inset-x-0 bottom-0 z-20 cursor-row-resize" title="드래그하여 날짜·차시·진도·일지 영역 높이 조절" onMouseDown={event => handleRowResizeStart(event, headerRowKey, 168, 160)}/>

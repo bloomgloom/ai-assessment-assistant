@@ -1,23 +1,14 @@
 import { isValidElement, ReactNode } from 'react';
-import { PageHeaderAction } from './PageHeaderActions';
-import { PageHeader } from './PageHeader';
+import { PageHeader, type PageHeaderProps } from './PageHeader';
 import { PageTabs, PageTabsConfig } from './PageTabs';
 import { PageTreeSidebar, PageTreeSidebarConfig } from './PageTreeSidebar';
 import { TreeNodeLike } from './TreeNodeView';
-
-interface PageLayoutHeader {
-  eyebrow?: ReactNode;
-  leading?: ReactNode;
-  title?: ReactNode;
-  actions?: PageHeaderAction[];
-  hideTitle?: boolean;
-}
 
 type PageLayoutSidebar<T extends TreeNodeLike<T>> = ReactNode | PageTreeSidebarConfig<T>;
 
 interface PageLayoutProps<T extends TreeNodeLike<T>> {
   sidebar: PageLayoutSidebar<T>;
-  header?: PageLayoutHeader | null;
+  header?: PageHeaderProps | null;
   tabs?: ReactNode | PageTabsConfig<any> | null;
   children: ReactNode;
   className?: string;
@@ -53,18 +44,10 @@ export function PageLayout<T extends TreeNodeLike<T>>({
   mainClassName = '',
 }: PageLayoutProps<T>) {
   return (
-    <div className={`flex h-screen overflow-hidden bg-gray-50 ${className}`}>
+    <div data-tree={isSidebarConfig(sidebar)} className={`page-layout flex h-screen overflow-hidden bg-gray-50 ${className}`}>
       {renderSidebar(sidebar)}
-      <div className={`flex-1 min-w-0 flex flex-col overflow-hidden ${mainClassName}`}>
-        {header && (
-          <PageHeader
-            eyebrow={header.eyebrow}
-            leading={header.leading}
-            title={header.title}
-            actions={header.actions}
-            hideTitle={header.hideTitle}
-          />
-        )}
+      <div className={`page-layout-main flex-1 min-w-0 flex flex-col overflow-hidden ${mainClassName}`}>
+        {header && <PageHeader {...header} showAppMenuToggle={!sidebar} />}
         {renderTabs(tabs)}
         {children}
       </div>

@@ -473,6 +473,7 @@ export function DomainContent({
           <div className="mb-4">
             <AiGenerateBox
               label="평가 영역 자동 생성"
+              buttonLabel="생성"
               placeholder="반영비율/만점관리 생성을 위한 지시사항을 입력하세요. (예: 수행평가 2개와 기록 영역 1개로 구성)"
               value={subjectDomainsMetaPrompt}
               onChange={(value) => {

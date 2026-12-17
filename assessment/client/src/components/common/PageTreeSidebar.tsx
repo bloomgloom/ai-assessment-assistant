@@ -7,7 +7,7 @@ import { TreeNodeLike } from './TreeNodeView';
 
 export interface PageTreeSidebarConfig<T extends TreeNodeLike<T>> {
   title: ReactNode;
-  titleAction?: ReactNode;
+  footerAction?: ReactNode;
   upload?: ReactNode | PageTreeSidebarUploadConfig;
   notices?: PageTreeSidebarNoticeConfig[];
   tree: PageTreeSidebarTreeContent<T>;
@@ -20,13 +20,20 @@ interface PageTreeSidebarProps<T extends TreeNodeLike<T>> {
 
 export function PageTreeSidebar<T extends TreeNodeLike<T>>({ config }: PageTreeSidebarProps<T>) {
   return (
-    <aside className={`${config.collapsed ? 'w-14' : 'w-72'} border-r border-gray-200 bg-white flex flex-col shrink-0 transition-[width] duration-200`}>
-      <div className="p-3 border-b border-gray-200 shrink-0 space-y-2">
-        <PageTreeSidebarTitle title={config.title} action={config.titleAction} collapsed={config.collapsed} />
-        <PageTreeSidebarUpload upload={config.upload} />
-        <PageTreeSidebarNotices notices={config.notices} />
+    <aside data-collapsed={!!config.collapsed} className={`page-tree-sidebar ${config.collapsed ? 'w-14' : 'w-72'} max-w-[45vw] border-r border-gray-200 bg-white flex flex-col shrink-0 transition-[width] duration-200`}>
+      <div className="shrink-0 border-b border-gray-200">
+        <PageTreeSidebarTitle title={config.title} collapsed={config.collapsed} />
+        <div className="space-y-2 px-3 pb-3 empty:hidden">
+          <PageTreeSidebarNotices notices={config.notices} />
+        </div>
       </div>
-      <PageTreeSidebarTree tree={config.tree} />
+      <PageTreeSidebarTree tree={config.tree} collapsed={config.collapsed} />
+      {(config.upload || config.footerAction) && (
+        <div className="sidebar-footer space-y-2 border-gray-200">
+          <PageTreeSidebarUpload upload={config.upload} />
+          {config.footerAction}
+        </div>
+      )}
     </aside>
   );
 }

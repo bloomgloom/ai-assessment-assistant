@@ -161,7 +161,7 @@ export function useWrittenExamWorkspace(
   });
   const actions: PageHeaderAction[] = [
     ...(kind === 'items' ? [{
-      kind: 'save' as const, key: 'save-written-items', label: '저장',
+      kind: 'save' as const, key: 'save-written-items',
       disabled: busy || !dirty, onClick: save, title: '문항정보표 저장',
     }] : []),
     uploadAction(kind),

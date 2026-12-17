@@ -3,7 +3,7 @@ import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, type
 import { recordsApi, criteriaApi, classesApi, aiApi, settingsApi, activityApi } from '../../lib/api';
 import { useAiBatchStore } from '../../stores/aiBatchStore';
 import { useRecordsUnsavedStore } from '../../stores/recordsUnsavedStore';
-import { Loader2, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { RECORDS_CELL_HOVER_DELAY_MS, RECORDS_GUIDE_KEY, RECORDS_LAST_CLASS_KEY, RECORDS_PAGE_TEXT, RECORDS_VIEW_PREFS_PREFIX, SUBJECT_COMPREHENSIVE_DOMAIN, isWrittenExamFilter, writtenExamFilter } from './constants';
 import { RecordsCollapsedTree } from './RecordsCollapsedTree';
 import { ClassItem, ContentItem, EvalItem, RecordsTreeNode, ScoreHistoryItem, ScoringContent, SpellcheckResult, Student, WrittenExam, WrittenExamScore } from './types';
@@ -12,15 +12,17 @@ import { useAiEnabled } from '../../hooks/useAiEnabled';
 import { useRecordsTree } from './useRecordsTree';
 import { useRecordsUpload } from './useRecordsUpload';
 import { saveBlob } from '../../lib/desktopFiles';
-import { downloadFilename, treeBackupFilename } from '../../lib/backupFilename';
+import { treeBackupFilename } from '../../lib/backupFilename';
 import { diffChars, type Change } from 'diff';
 import { StableTextarea } from '../../components/common/StableTextarea';
+import { filterColumnGroups } from '../../components/common/HeaderViewControls';
 import { BulkImportResultDialog } from '../../components/common/BulkImportResultDialog';
 import { useResizableTable } from '../../components/common/useResizableTable';
 import { RecordsFrozenHeader, RecordsFrozenStudentCells, recordsFrozenLayout } from '../../components/common/RecordsTableFrozenColumns';
 import { ClaudeBatchResultsDialog } from '../../components/common/ClaudeBatchResultsDialog';
 import { bulkExistingPolicyActions, isExistingArtifactsConflict, type BulkExistingPolicy } from '../../lib/bulkArtifactImport';
-import { hasSaveChanges } from '../../lib/saveChanges';
+import { useRecordActions } from '../../hooks/useRecordActions';
+import { PageTreeToggle } from '../../components/common/PageTreeSidebarTitle';
 import { ScoringReasonPopover } from './ScoringReasonPopover';
 import { achievementLevel, calculateGradeTotal, calculateRelativeGrades, GradeCohort, isFiveGradeCohort } from './gradeAnalysis';
 import { RankGradeValue } from './RankGradeValue';
@@ -75,6 +77,7 @@ function buildSpellcheckDiff(originalText: string, correctedText: string): Chang
 interface RecordsViewPrefs {
   showWritten?: boolean;
   writtenViewKey?: string;
+  writtenViewKeys?: Record<number, string>;
   showScoring?: boolean;
   showComments?: boolean;
   showComprehensive?: boolean;
@@ -83,6 +86,11 @@ interface RecordsViewPrefs {
 
 function writtenViewKey(classId: number, exams: WrittenExam[]) {
   return `${classId}:${exams.map(exam => exam.file_id).filter(Boolean).sort().join(',')}`;
+}
+
+function savedWrittenViewKey(prefs: RecordsViewPrefs | null, classId: number) {
+  return prefs?.writtenViewKeys?.[classId]
+    ?? (prefs?.writtenViewKey?.startsWith(`${classId}:`) ? prefs.writtenViewKey : undefined);
 }
 
 function recordsDomainKey(domain: { name: string; __kind?: string }) {
@@ -146,6 +154,7 @@ export function useRecordsPage() {
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [subjects, setSubjects] = useState<any[]>([]);
   const [selectedClass, setSelectedClass] = useState<ClassItem | null>(null);
+  const [loadingClass, setLoadingClass] = useState(false);
   const [selectedDomain, setSelectedDomain] = useState<string>('');
 
   const [students, setStudents] = useState<Student[]>([]);
@@ -165,9 +174,9 @@ export function useRecordsPage() {
   const [manualScoreEdits, setManualScoreEdits] = useState<Set<string>>(new Set());
   const [activitySummaries, setActivitySummaries] = useState<Record<number, string>>({});
 
-  const [saving, setSaving] = useState(false);
+  const recordActions = useRecordActions();
+  const editingLocked = recordActions.activeAction === 'save' || recordActions.activeAction === 'restore';
   const [uploadingZip, setUploadingZip] = useState(false);
-  const [uploadingFullRecords, setUploadingFullRecords] = useState(false);
   const [artifactRefreshKey, setArtifactRefreshKey] = useState(0);
   const [spellcheckingIds, setSpellcheckingIds] = useState<Set<number>>(new Set());
   const [spellcheckDiffs, setSpellcheckDiffs] = useState<Record<number, Change[]>>({});
@@ -216,7 +225,7 @@ export function useRecordsPage() {
   const hasLockedAiCells = useAiBatchStore(state => state.hasLockedCells);
   const setHasUnsavedRecords = useRecordsUnsavedStore(state => state.setHasUnsavedChanges);
   const appliedUpdateCountRef = useRef(0);
-  const restoringViewPrefsRef = useRef(false);
+  const classSelectionRef = useRef(0);
   const batchGenerating = aiBatchJob?.status === 'running' || aiBatchJob?.status === 'stopping';
   const isDirty = useMemo(
     () => manualScoreEdits.size > 0
@@ -307,12 +316,11 @@ export function useRecordsPage() {
   };
 
   const loadDomainData = useCallback(async (c: ClassItem) => {
+    const selection = classSelectionRef.current;
     // Load students
     const str = await fetch(`/api/classes/${c.id}/students`);
     const sData = await str.json();
     sData.sort((a: Student, b: Student) => a.student_num - b.student_num);
-    setStudents(sData);
-    setSelectedStudentIds(new Set());
 
     const subj = subjects.find(s => s.year === c.year && s.semester === c.semester && s.grade === c.grade && s.subject === c.subject);
     // Load eval items for all fixed domains
@@ -321,7 +329,6 @@ export function useRecordsPage() {
       const er = await criteriaApi.getEval(c.year, c.semester, c.grade, c.subject, fd.name);
       eMap[fd.name] = er.data;
     }
-    setEvalItemsMap(eMap);
 
     // Load comments activity items for all domains
     const siMap: Record<string, ReturnType<typeof recordColumns>> = {};
@@ -332,7 +339,6 @@ export function useRecordsPage() {
         siMap[d.name] = recordColumns(sr.data);
       } catch { siMap[d.name] = []; }
     }));
-    setCommentsItemsMap(siMap);
 
     // Load all content
     const [cr, wr, ar, hr, cohort] = await Promise.all([
@@ -354,6 +360,11 @@ export function useRecordsPage() {
       writtenScoreMap[`${item.student_id}_${item.domain_name}`] = item.score ?? '';
       writtenAnswerMap[`${item.student_id}_${item.domain_name}`] = item.answers;
     }
+    if (selection !== classSelectionRef.current) return null;
+    setStudents(sData);
+    setSelectedStudentIds(new Set());
+    setEvalItemsMap(eMap);
+    setCommentsItemsMap(siMap);
     setWrittenExams(writtenData.exams || []);
     setWrittenScores(writtenScoreMap);
     setWrittenAnswers(writtenAnswerMap);
@@ -371,15 +382,19 @@ export function useRecordsPage() {
 
   const handleSelectClass = useCallback(async (c: ClassItem, options?: { focusWritten?: string }) => {
     if (isDirty && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) return;
-    restoringViewPrefsRef.current = true;
+    const selection = ++classSelectionRef.current;
+    setLoadingClass(true);
+    const loaded = await loadDomainData(c).catch(error => {
+      if (selection === classSelectionRef.current) {
+        setLoadingClass(false);
+        alert(error?.response?.data?.error || '채점 기록을 불러오지 못했습니다.');
+      }
+      return null;
+    });
+    if (!loaded || selection !== classSelectionRef.current) return;
     setSelectedClass(c);
     setSelectedDomain('');
-    setDomainFilter('all');
-    setShowScoring(false);
-    setShowComments(false);
-    setShowComprehensive(true);
     localStorage.setItem(RECORDS_LAST_CLASS_KEY, String(c.id));
-    const loaded = await loadDomainData(c);
     const subj = subjects.find(s => s.year === c.year && s.semester === c.semester && s.grade === c.grade && s.subject === c.subject);
     const fixedDomains = subj?.fixedDomains || [];
     const allDomains = [...fixedDomains, ...(subj?.customDomains || [])];
@@ -388,11 +403,12 @@ export function useRecordsPage() {
     const defaultShowComments = allDomains.some((d: any) => (loaded.commentsItemsMap[d.name] || []).length > 0);
     const savedPrefs = readRecordsViewPrefs(c);
     const currentWrittenKey = writtenViewKey(c.id, loaded.writtenExams);
-    const newWrittenExam = hasWrittenExam && savedPrefs?.writtenViewKey !== currentWrittenKey;
+    const previousWrittenKey = savedWrittenViewKey(savedPrefs, c.id);
+    const newWrittenExam = hasWrittenExam && previousWrittenKey !== undefined && previousWrittenKey !== currentWrittenKey;
     const canOpenScoring = hasPerformanceScoring || loaded.writtenExams.length > 0;
     const finalShowScoring = canOpenScoring && (
-      !!options?.focusWritten || newWrittenExam || savedPrefs?.showWritten === true
-        || (savedPrefs?.showScoring ?? (hasPerformanceScoring || hasWrittenExam))
+      !!options?.focusWritten || newWrittenExam
+        || (savedPrefs?.showScoring ?? (savedPrefs?.showWritten === true || hasPerformanceScoring || hasWrittenExam))
     );
     const restoredShowComments = savedPrefs?.showComments ?? defaultShowComments;
     const restoredShowComprehensive = savedPrefs?.showComprehensive ?? true;
@@ -412,16 +428,7 @@ export function useRecordsPage() {
     setShowScoring(finalShowScoring);
     setShowComments(finalShowComments);
     setShowComprehensive(finalShowComprehensive);
-    window.setTimeout(() => {
-      restoringViewPrefsRef.current = false;
-      writeRecordsViewPrefs(c, {
-        showScoring: finalShowScoring,
-        writtenViewKey: currentWrittenKey,
-        showComments: finalShowComments,
-        showComprehensive: finalShowComprehensive,
-        domainFilter: restoredDomain,
-      });
-    }, 0);
+    setLoadingClass(false);
   }, [isDirty, loadDomainData, subjects]);
 
   // 마지막 선택 강의실 복원
@@ -800,104 +807,69 @@ export function useRecordsPage() {
     }));
   };
 
-  const handleSaveAll = async () => {
+  const handleSaveAll = () => {
     if (!selectedClass) return;
-    if (!hasSaveChanges(isDirty)) return;
-    setSaving(true);
-    try {
-      const promises = [];
-      const savedKeys: string[] = [];
-      const enabledDomainTypes = [
-        ...(showScoring ? ['scoring'] : []),
-        ...(showComments ? ['comments'] : []),
-      ];
-      const subj = subjects.find(sub =>
-        sub.year === selectedClass.year &&
-        sub.semester === selectedClass.semester &&
-        sub.grade === selectedClass.grade &&
-        sub.subject === selectedClass.subject
-      );
-      const domainPool = [
-        ...(subj?.fixedDomains || []),
-        ...(showComments ? (subj?.customDomains || []) : []),
-      ];
-      const domainsToSave = domainFilter === 'all'
-        ? domainPool
-        : domainPool.filter((d: any) => d.name === domainFilter);
+    return recordActions.save({
+      hasChanges: isDirty,
+      persist: async () => {
+        const promises = [];
+        const savedKeys: string[] = [];
+        const studentIds = new Set(students.map(student => student.id));
+        for (const [key, content] of Object.entries(contents)) {
+          const match = /^(\d+)_(scoring|comments|spellcheck)_([\s\S]+)$/.exec(key);
+          if (!match || !content) continue;
+          const [, id, type, domain] = match;
+          const studentId = Number(id);
+          if (!studentIds.has(studentId)) continue;
 
-      for (const s of students) {
-        // Save comprehensive comments
-        const compKey = `${s.id}_comments_${SUBJECT_COMPREHENSIVE_DOMAIN}`;
-        if (showComprehensive && contents[compKey]) {
-          savedKeys.push(compKey);
-          promises.push(
-            recordsApi.saveStudentContent(s.id, {
-              content_type: 'comments',
-              domain: SUBJECT_COMPREHENSIVE_DOMAIN,
-              content: JSON.stringify(contents[compKey])
-            })
-          );
-        }
-        const spellcheckKey = `${s.id}_spellcheck_${SUBJECT_COMPREHENSIVE_DOMAIN}`;
-        if (showComprehensive && contents[spellcheckKey]) {
-          savedKeys.push(spellcheckKey);
-          promises.push(
-            recordsApi.saveStudentContent(s.id, {
-              content_type: 'spellcheck',
-              domain: SUBJECT_COMPREHENSIVE_DOMAIN,
-              content: JSON.stringify(contents[spellcheckKey])
-            })
-          );
-        }
+          const scoreChanges = type === 'scoring'
+            ? Object.fromEntries((evalItemsMap[domain] || [])
+              .filter(item => item.item_type === 'llm')
+              .filter(item => manualScoreEdits.has(`${key}||${item.name}`)
+                || isContentFieldDirty(key, item.name) || isScoringReasonDirty(key, item.name))
+              .map(item => {
+                const editKey = `${key}||${item.name}`;
+                const source = manualScoreEdits.has(editKey) ? 'manual' as const : 'llm' as const;
+                const reason = source === 'manual'
+                  ? String(manualScoreReasons[editKey] || '').trim()
+                  : String((content as ScoringContent).__reasons?.[item.name] || '').trim();
+                return [item.name, { source, reason }];
+              }))
+            : undefined;
+          const hasScoreChanges = scoreChanges && Object.keys(scoreChanges).length > 0;
+          if (!hasScoreChanges && stableContentStringify(content) === stableContentStringify(savedContents[key])) continue;
 
-        // Save other domains
-        for (const d of domainsToSave) {
-          for (const type of enabledDomainTypes) {
-            const key = `${s.id}_${type}_${d.name}`;
-            if (contents[key]) {
-              savedKeys.push(key);
-              const scoreChanges = type === 'scoring'
-                ? Object.fromEntries((evalItemsMap[d.name] || [])
-                  .filter(item => item.item_type === 'llm')
-                  .filter(item => manualScoreEdits.has(`${key}||${item.name}`)
-                    || isContentFieldDirty(key, item.name) || isScoringReasonDirty(key, item.name))
-                  .map(item => {
-                    const editKey = `${key}||${item.name}`;
-                    const source = manualScoreEdits.has(editKey) ? 'manual' as const : 'llm' as const;
-                    const reason = source === 'manual'
-                      ? String(manualScoreReasons[editKey] || '').trim()
-                      : String((contents[key] as ScoringContent).__reasons?.[item.name] || '').trim();
-                    return [item.name, { source, reason }];
-                  }))
-                : undefined;
-              promises.push(
-                recordsApi.saveStudentContent(s.id, {
-                  content_type: type,
-                  domain: d.name,
-                  content: JSON.stringify(contents[key]),
-                  ...(scoreChanges && Object.keys(scoreChanges).length ? { score_changes: scoreChanges } : {}),
-                })
-              );
-            }
-          }
+          savedKeys.push(key);
+          promises.push(recordsApi.saveStudentContent(studentId, {
+            content_type: type,
+            domain,
+            content: JSON.stringify(content),
+            ...(hasScoreChanges ? { score_changes: scoreChanges } : {}),
+          }));
         }
-      }
-      await Promise.all(promises);
-      const historyResponse = await recordsApi.getScoreHistory(selectedClass.id);
-      setScoreHistories(historyResponse.data || []);
-      setSavedContents(prev => {
-        const next = { ...prev };
-        for (const key of savedKeys) next[key] = contents[key];
-        return next;
-      });
-      setManualScoreReasons({});
-      setManualScoreEdits(new Set());
-      alert('저장되었습니다.');
-    } catch (e) {
-      alert('저장 중 오류가 발생했습니다.');
-    } finally {
-      setSaving(false);
-    }
+        const results = await Promise.allSettled(promises);
+        return {
+          savedKeys: savedKeys.filter((_, index) => results[index].status === 'fulfilled'),
+          failure: results.find(result => result.status === 'rejected'),
+        };
+      },
+      onSaved: async ({ savedKeys, failure }) => {
+        setSavedContents(prev => {
+          const next = { ...prev };
+          for (const key of savedKeys) next[key] = contents[key];
+          return next;
+        });
+        const wasSaved = (editKey: string) => savedKeys.some(key => editKey.startsWith(`${key}||`));
+        setManualScoreReasons(current => Object.fromEntries(Object.entries(current).filter(([key]) => !wasSaved(key))));
+        setManualScoreEdits(current => new Set([...current].filter(key => !wasSaved(key))));
+        if (savedKeys.length) {
+          const historyResponse = await recordsApi.getScoreHistory(selectedClass.id);
+          setScoreHistories(historyResponse.data || []);
+        }
+        if (failure) throw failure.reason;
+      },
+      failureMessage: '저장 중 오류가 발생했습니다.',
+    });
   };
 
   const handleDeleteContent = async () => {
@@ -1207,53 +1179,31 @@ export function useRecordsPage() {
     } catch { alert('내보내기 실패'); }
   };
 
-  const handleExportFullRecords = async () => {
+  const handleExportFullRecords = () => {
     if (!selectedClass) return;
-    try {
-      const r = await recordsApi.exportFull(selectedClass.id);
-      await saveBlob(
-        downloadFilename(
-          r.headers['content-disposition'] || '',
-          treeBackupFilename({
-            ...selectedClass,
-            scope: selectedClass.room,
-            menu: '채점기록관리',
-          })
-        ),
-        r.data
-      );
-    } catch {
-      alert('전체 기록 다운로드 실패');
-    }
+    return recordActions.backup({
+      exportFile: () => recordsApi.exportFull(selectedClass.id),
+      fallbackFilename: treeBackupFilename({ ...selectedClass, scope: selectedClass.room, menu: '채점기록관리' }),
+      failureMessage: '전체 기록 다운로드 실패',
+    });
   };
 
-  const handleImportFullRecords = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files?.length) return;
-    const file = e.target.files[0];
-    const confirmMessage = selectedClass
+  const handleImportFullRecords = (event: React.ChangeEvent<HTMLInputElement>) => recordActions.restore(event, {
+    confirmation: selectedClass
       ? '업로드한 엑셀 내용으로 현재 강의실의 저장된 AI 채점/활동/세특 내용을 덮어씁니다. 계속하시겠습니까?'
-      : '엑셀 파일의 기본정보에 있는 강의실로 전체 기록을 업로드합니다. 강의실이 없으면 새로 만듭니다. 계속하시겠습니까?';
-    if (!confirm(confirmMessage)) {
-      e.target.value = '';
-      return;
-    }
-    setUploadingFullRecords(true);
-    try {
-      const r = selectedClass
+      : '엑셀 파일의 기본정보에 있는 강의실로 전체 기록을 업로드합니다. 강의실이 없으면 새로 만듭니다. 계속하시겠습니까?',
+    restoreFile: async file => {
+      const response = selectedClass
         ? await recordsApi.importFull(selectedClass.id, file)
         : await recordsApi.importFullFile(file);
       const refreshed = await loadData();
-      const importedClassId = Number(r.data.classId || selectedClass?.id);
+      const importedClassId = Number(response.data.classId || selectedClass?.id);
       const targetClass = refreshed.classes.find(c => c.id === importedClassId);
       if (targetClass) await handleSelectClass(targetClass);
-      alert(`전체 기록 업로드 완료: ${r.data.saved}개 항목 저장`);
-    } catch (err: any) {
-      alert(`전체 기록 업로드 실패: ${err?.response?.data?.error || err.message || String(err)}`);
-    } finally {
-      setUploadingFullRecords(false);
-      if (fullRecordsInputRef.current) fullRecordsInputRef.current.value = '';
-    }
-  };
+      return `전체 기록 업로드 완료: ${response.data.saved}개 항목 저장`;
+    },
+    failureMessage: detail => `전체 기록 업로드 실패: ${detail}`,
+  });
 
   const isScoringDomain = evalItems.length > 0;
 
@@ -1279,9 +1229,9 @@ export function useRecordsPage() {
       }))
       : [];
     const allDomains = [...writtenDomains, ...fixedDomains, ...(showComments ? customDomains : [])];
-    const visibleDomains = domainFilter === 'all' ? allDomains
-      : isWrittenExamFilter(domainFilter) ? writtenDomains.filter(domain => writtenExamFilter(domain.name) === domainFilter)
-      : allDomains.filter((d: any) => d.__kind !== 'written' && d.name === domainFilter);
+    const visibleDomains = filterColumnGroups(allDomains, domainFilter, domain =>
+      domain.__kind === 'written' ? writtenExamFilter(domain.name) : domain.name
+    );
 
     let fi = 0;
     const domainCols = new Map<string, Array<{ id: string; label: string; type: string; fi: number; recordKey?: string }>>();
@@ -1386,59 +1336,50 @@ export function useRecordsPage() {
     };
   }, [selectedClass, selectedSubject, students, contents, writtenScores, writtenExams, gradeCohort]);
 
-  const domainsInFilter = useMemo(() => {
-    if (!selectedSubject) return [] as any[];
-    const allDomains = [
-      ...(selectedSubject.fixedDomains || []),
-      ...(selectedSubject.customDomains || []),
-    ];
-    return domainFilter === 'all' || isWrittenExamFilter(domainFilter)
-      ? allDomains
-      : allDomains.filter((d: any) => d.name === domainFilter);
-  }, [selectedSubject, domainFilter]);
-
-  const canShowScoring = useMemo(() => {
-    if (writtenExams.length > 0) return true;
-    if (!selectedSubject) return false;
-    const fixedDomains = selectedSubject.fixedDomains || [];
-    const targetDomains = domainFilter === 'all'
-      ? fixedDomains
-      : fixedDomains.filter((d: any) => d.name === domainFilter);
-    return targetDomains.some((d: any) => hasScoringCriteria(evalItemsMap[d.name]));
-  }, [selectedSubject, domainFilter, evalItemsMap, writtenExams]);
-
-  const canShowComments = useMemo(() => {
-    return domainsInFilter.some((d: any) => (commentsItemsMap[d.name] || []).length > 0);
-  }, [domainsInFilter, commentsItemsMap]);
+  const fixedDomains: Array<{ name: string }> = selectedSubject?.fixedDomains || [];
+  const customDomains: Array<{ name: string }> = selectedSubject?.customDomains || [];
+  const hasScoring = ({ name }: { name: string }) => hasScoringCriteria(evalItemsMap[name]);
+  const hasComments = ({ name }: { name: string }) => (commentsItemsMap[name] || []).length > 0;
+  const commentDomains = [...fixedDomains, ...customDomains];
+  const canShowScoring = writtenExams.length > 0 || fixedDomains.some(hasScoring);
+  const canShowComments = commentDomains.some(hasComments);
+  const canGenerateInFilter = showComprehensive
+    || (showScoring && filterColumnGroups(fixedDomains, domainFilter, domain => domain.name).some(hasScoring))
+    || (showComments && filterColumnGroups(commentDomains, domainFilter, domain => domain.name).some(hasComments));
 
   useEffect(() => {
-    if (!selectedClass) return;
+    if (!selectedClass || loadingClass) return;
     if (!canShowScoring && showScoring) setShowScoring(false);
     if (!canShowComments && showComments) setShowComments(false);
     if (!showScoring && !showComments && !showComprehensive) setShowComprehensive(true);
-  }, [selectedClass, canShowScoring, canShowComments, showScoring, showComments, showComprehensive]);
+  }, [selectedClass, loadingClass, canShowScoring, canShowComments, showScoring, showComments, showComprehensive]);
 
   useEffect(() => {
-    if (domainFilter === 'all') return;
+    if (loadingClass || domainFilter === 'all') return;
     const allowedDomains = [
       ...(selectedSubject?.fixedDomains || []).map((d: any) => d.name),
       ...(showScoring ? writtenExams.map(exam => writtenExamFilter(exam.domain_name)) : []),
       ...(showComments ? (selectedSubject?.customDomains || []).map((d: any) => d.name) : []),
     ];
     if (!allowedDomains.includes(domainFilter)) setDomainFilter('all');
-  }, [selectedSubject, showScoring, showComments, writtenExams, domainFilter]);
+  }, [selectedSubject, loadingClass, showScoring, showComments, writtenExams, domainFilter]);
 
   useEffect(() => {
-    if (!selectedClass) return;
-    if (restoringViewPrefsRef.current) return;
+    if (!selectedClass || loadingClass) return;
+    const savedPrefs = readRecordsViewPrefs(selectedClass);
+    const legacyClassId = Number(savedPrefs?.writtenViewKey?.split(':', 1)[0]);
+    const writtenViewKeys = { ...savedPrefs?.writtenViewKeys };
+    if (savedPrefs?.writtenViewKey && Number.isInteger(legacyClassId)) {
+      writtenViewKeys[legacyClassId] ??= savedPrefs.writtenViewKey;
+    }
     writeRecordsViewPrefs(selectedClass, {
       showScoring,
-      writtenViewKey: writtenViewKey(selectedClass.id, writtenExams),
+      writtenViewKeys: { ...writtenViewKeys, [selectedClass.id]: writtenViewKey(selectedClass.id, writtenExams) },
       showComments,
       showComprehensive,
       domainFilter,
     });
-  }, [selectedClass, showScoring, showComments, showComprehensive, domainFilter, writtenExams]);
+  }, [selectedClass, loadingClass, showScoring, showComments, showComprehensive, domainFilter, writtenExams]);
 
   const recordsHeader = useRecordsHeader({
     selectedClass,
@@ -1450,6 +1391,7 @@ export function useRecordsPage() {
     claudeBatchJobCount: classClaudeBatchJobs.length,
     canShowScoring,
     canShowComments,
+    canGenerateInFilter,
     setShowScoring,
     setShowComments,
     setShowComprehensive,
@@ -1468,11 +1410,11 @@ export function useRecordsPage() {
     spellcheckingCount: spellcheckingIds.size,
     selectedStudentCount: selectedStudentIds.size,
     handleExport,
-    saving,
+    isDirty,
+    activeRecordAction: recordActions.activeAction,
     handleSaveAll,
     deleting,
     handleDeleteContent,
-    uploadingFullRecords,
     fullRecordsInputRef,
     handleImportFullRecords,
     handleExportFullRecords,
@@ -1484,16 +1426,7 @@ export function useRecordsPage() {
     sidebar: {
         title: RECORDS_PAGE_TEXT.sidebarTitle,
         collapsed: recordsTree.collapsed,
-        titleAction: (
-          <button
-            type="button"
-            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 ${recordsTree.collapsed ? 'mx-auto' : 'ml-auto'}`}
-            onClick={recordsTree.toggleCollapsed}
-            title={recordsTree.collapsed ? RECORDS_PAGE_TEXT.expandTree : RECORDS_PAGE_TEXT.collapseTree}
-          >
-            {recordsTree.collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-          </button>
-        ),
+        footerAction: <PageTreeToggle collapsed={recordsTree.collapsed} onClick={recordsTree.toggleCollapsed} />,
         upload: {
           label: RECORDS_PAGE_TEXT.uploadLabel,
           loading: recordsUpload.uploadingFiles,
@@ -1528,7 +1461,7 @@ export function useRecordsPage() {
             selectedClassId={selectedClass?.id}
             getNodeOpen={recordsTree.getNodeOpen}
             onToggleOpen={recordsTree.toggleNodeOpen}
-            onSelectClass={handleSelectClass}
+            onSelectClass={item => { if (!editingLocked) void handleSelectClass(item); }}
           />
         ) : (
           {
@@ -1536,8 +1469,8 @@ export function useRecordsPage() {
             empty: <p className="text-xs text-gray-400 text-center py-8">{RECORDS_PAGE_TEXT.emptyTree}</p>,
             node: {
               selected: (item: RecordsTreeNode) => item.kind === 'room' && selectedClass?.id === item.classItem?.id,
-              clickable: (item: RecordsTreeNode) => item.kind === 'room' && !!item.classItem,
-              onSelect: (item: RecordsTreeNode) => item.classItem && handleSelectClass(item.classItem),
+              clickable: (item: RecordsTreeNode) => !editingLocked && item.kind === 'room' && !!item.classItem,
+              onSelect: (item: RecordsTreeNode) => !editingLocked && item.classItem && handleSelectClass(item.classItem),
               openStates: recordsTree.openStates,
               onToggleOpen: recordsTree.toggleNodeOpen,
               actions: (item: RecordsTreeNode) => item.kind === 'room' && item.classItem ? [
@@ -1567,13 +1500,13 @@ export function useRecordsPage() {
           }
         ),
       },
-    header: {
+    header: loadingClass ? null : {
         leading: recordsHeader.leading,
         actions: recordsHeader.actions,
         hideTitle: true,
       },
     contentProps: {
-      selected: !!selectedClass,
+      selected: !!selectedClass || loadingClass,
       uploadNotice: recordsTree.collapsed && recordsUpload.uploadMsg?.type === 'error' ? recordsUpload.uploadMsg.text : undefined,
       spellcheckProgress,
       spellcheckStopping,
@@ -1581,7 +1514,11 @@ export function useRecordsPage() {
           spellcheckAbortRef.current?.abort();
           setSpellcheckStopping(true);
         },
-      children: selectedClass && (
+      children: loadingClass ? (
+        <div className="flex flex-1 items-center justify-center text-gray-400" role="status">
+          <Loader2 className="animate-spin" size={20} aria-label="채점 기록을 불러오는 중" />
+        </div>
+      ) : selectedClass && (
           <>
           {showClaudeBatchDialog && (
             <ClaudeBatchResultsDialog
@@ -1794,7 +1731,7 @@ export function useRecordsPage() {
                                   <ScoringReasonPopover
                                     reason={reason}
                                     history={history}
-                                    canEditReason={isManualEdit && !locked}
+                                    canEditReason={isManualEdit && !locked && !editingLocked}
                                     isOpen={activeScoreReason === editKey}
                                     onShow={() => setActiveScoreReason(editKey)}
                                     onHide={() => setActiveScoreReason(current => current === editKey ? null : current)}
@@ -1820,7 +1757,7 @@ export function useRecordsPage() {
                                               enterScore(value);
                                             }
                                           }}
-                                          disabled={locked}
+                                          disabled={locked || editingLocked}
                                           aria-keyshortcuts="F2 Shift+F2"
                                           data-row={rowIdx} data-col={c.fi}
                                           onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}
@@ -1872,7 +1809,7 @@ export function useRecordsPage() {
                                   <StableTextarea className={`textarea w-full text-sm disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
                                     value={itemValue}
                                     onChange={ev => updateContent(s.id, 'comments', c.recordKey!, ev.target.value, d.name)}
-                                    disabled={locked}
+                                    disabled={locked || editingLocked}
                                     data-row={rowIdx} data-col={c.fi}
                                     onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}
                                     title={locked ? 'AI 기록 생성 진행 중이라 수정할 수 없습니다.' : undefined}
@@ -1949,7 +1886,7 @@ export function useRecordsPage() {
                               <StableTextarea className={`textarea w-full text-sm bg-blue-50/20 border-blue-100 disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(isContentFieldDirty(`${s.id}_comments_${SUBJECT_COMPREHENSIVE_DOMAIN}`, 'text'))}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
                                 value={compCommentsText}
                                 onChange={ev => updateContent(s.id, 'comments', 'text', ev.target.value, SUBJECT_COMPREHENSIVE_DOMAIN)}
-                                disabled={selectedClass ? isAiCellLocked(selectedClass.id, s.id, 'comments', SUBJECT_COMPREHENSIVE_DOMAIN) : false}
+                                disabled={editingLocked || (!!selectedClass && isAiCellLocked(selectedClass.id, s.id, 'comments', SUBJECT_COMPREHENSIVE_DOMAIN))}
                                 data-row={rowIdx} data-col={tableLayout.compCommentsColIdx}
                                 onKeyDown={e => handleKeyNav(e, rowIdx, tableLayout.compCommentsColIdx)}
                                 onBlur={() => refreshSpellcheckDiff(s.id, compCommentsText, spellcheckText)}
@@ -1968,7 +1905,7 @@ export function useRecordsPage() {
                                 type="button"
                                 className="mt-2 inline-flex h-6 w-6 items-center justify-center rounded border border-blue-200 bg-white text-sm font-bold text-blue-600 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-40"
                                 onClick={() => applySpellcheckResult(s.id)}
-                                disabled={!spellcheckText.trim()}
+                                disabled={editingLocked || !spellcheckText.trim()}
                                 title="맞춤법 검사 결과를 종합세특에 반영"
                               >
                                 &lt;
@@ -2022,7 +1959,7 @@ export function useRecordsPage() {
                                     highlight.scrollTop = event.currentTarget.scrollTop;
                                     highlight.scrollLeft = event.currentTarget.scrollLeft;
                                   }}
-                                  disabled={spellcheckLocked}
+                                  disabled={spellcheckLocked || editingLocked}
                                   data-row={rowIdx}
                                   data-col={tableLayout.compCommentsColIdx + 1}
                                   onKeyDown={event => handleKeyNav(event, rowIdx, tableLayout.compCommentsColIdx + 1)}

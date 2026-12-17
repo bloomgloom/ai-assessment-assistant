@@ -27,6 +27,28 @@
   .btn-success {
     @apply btn bg-green-600 text-white hover:bg-green-700 focus:ring-green-500;
   }
+  .toolbar-action {
+    @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent p-0 transition-colors;
+    color: var(--toolbar-icon-color, #1f2937);
+  }
+  .toolbar-action[data-action-kind='save'] { --toolbar-icon-color: #2563eb; }
+  .toolbar-action[data-action-kind='download'] { --toolbar-icon-color: #16a34a; }
+  .toolbar-action[data-action-kind='delete'] { --toolbar-icon-color: #dc2626; }
+  .toolbar-action:not(:disabled):hover,
+  .toolbar-action:not(:disabled):focus-visible,
+  .toolbar-action[aria-haspopup='menu'][aria-expanded='true'],
+  .page-header-overflow-trigger[aria-expanded='true'] {
+    @apply bg-gray-200;
+  }
+  .toolbar-action:focus-visible {
+    @apply outline-none ring-2 ring-gray-500 ring-offset-1;
+  }
+  .toolbar-action:disabled {
+    @apply cursor-not-allowed opacity-40;
+  }
+  .toolbar-action-labelled {
+    @apply w-auto gap-1.5 px-2 text-xs font-medium tabular-nums;
+  }
   .btn-rainbow {
     @apply btn font-semibold relative overflow-hidden border-2 border-transparent bg-white text-gray-900;
     background:
@@ -75,6 +97,91 @@
   }
   .scrollbar-stable {
     scrollbar-gutter: stable;
+  }
+  .horizontal-scrollbar::-webkit-scrollbar {
+    height: 8px;
+  }
+  .horizontal-scrollbar::-webkit-scrollbar-track:horizontal {
+    @apply bg-gray-100;
+  }
+  .horizontal-scrollbar::-webkit-scrollbar-thumb:horizontal {
+    @apply rounded-full bg-gray-400;
+  }
+  .app-menu { width: min(13rem, 40vw); }
+  .app-menu[data-collapsed='true'] { width: 4rem; }
+  .workspace-top-row { height: 44px; }
+  .workspace-page-header > .toolbar-row { height: 100%; }
+  .app-menu-titlebar { padding-left: 0.5rem; -webkit-app-region: drag; }
+  .app-menu-toggle { -webkit-app-region: no-drag; }
+  .window-layout[data-platform='darwin'] .app-menu { min-width: 116px; }
+  .window-layout[data-platform='darwin'] .app-menu-titlebar { padding-left: 76px; }
+  .window-layout[data-platform='darwin'] .app-menu[data-collapsed='true'] { width: 88px; min-width: 88px; }
+  .sidebar-footer { @apply shrink-0 border-t px-2 py-2; }
+  .sidebar-footer-button { @apply flex w-full items-center rounded-md py-2.5 text-sm text-gray-700 hover:bg-black/5; }
+  .window-layout[data-platform='win32'] .page-layout-main > .page-header:first-child {
+    padding-right: max(1rem, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 0.5rem));
+    -webkit-app-region: drag;
+  }
+  .window-layout[data-platform='win32'] :is([data-header-control], .page-header-overflow-trigger, .page-header-overflow-panel) {
+    -webkit-app-region: no-drag;
+  }
+  .collapsed-tree-scroll {
+    scrollbar-gutter: stable both-edges;
+    scrollbar-width: thin;
+  }
+  :is(.app-menu, .page-tree-sidebar) .header-overlay-anchor {
+    anchor-scope: --app-menu-control;
+    anchor-name: --app-menu-control;
+  }
+  :is(.app-menu, .page-tree-sidebar) .header-overlay {
+    position: fixed;
+    position-anchor: --app-menu-control;
+    top: anchor(top);
+    left: calc(anchor(right) + 0.375rem);
+    margin-top: 0;
+    transform: none;
+  }
+  .page-header {
+    anchor-scope: --header-overflow;
+  }
+  .page-header-overflow-trigger {
+    anchor-name: --header-overflow;
+  }
+  .page-header-overflow-panel {
+    position: fixed;
+    position-anchor: --header-overflow;
+    top: calc(anchor(bottom) + 0.375rem);
+    right: anchor(right);
+  }
+  /* Fixed overlays can extend beyond the page column and the toolbar panel. */
+  .page-header .header-overlay-anchor {
+    anchor-scope: --header-control;
+    anchor-name: --header-control;
+  }
+  .page-header .header-overlay {
+    position: fixed;
+    position-anchor: --header-control;
+    top: anchor(bottom);
+    right: anchor(right);
+    left: auto;
+    min-width: anchor-size(width);
+    position-try-fallbacks: flip-inline;
+    position-visibility: anchors-visible;
+  }
+  :is(.app-menu, .page-tree-sidebar, .page-header) .header-overlay[data-placement='above'] {
+    top: auto;
+    bottom: calc(anchor(top) + 0.375rem);
+    left: anchor(center);
+    right: auto;
+    margin-top: 0;
+    transform: translateX(-50%);
+  }
+  :is(.app-menu, .page-tree-sidebar, .page-header) .header-overlay[data-placement='below'] {
+    top: calc(anchor(bottom) + 0.375rem);
+    left: anchor(center);
+    right: auto;
+    margin-top: 0;
+    transform: translateX(-50%);
   }
   .records-table-row {
     @apply transition-colors;

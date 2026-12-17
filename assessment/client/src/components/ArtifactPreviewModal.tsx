@@ -2,6 +2,8 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { Download, Eye, Loader2, X } from 'lucide-react';
 import { downloadUrl } from '../lib/desktopFiles';
+import { ArtifactPreviewToolbar } from './ArtifactPreviewToolbar';
+import { Tooltip } from './common/Tooltip';
 import { artifactPreviewUrl } from '../lib/artifactPreview';
 import { artifactFileUrl, PreviewArtifact } from './ArtifactPreviewContent';
 
@@ -70,37 +72,23 @@ export default function ArtifactPreviewModal({ artifact, onClose }: ArtifactPrev
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div className="flex h-[85vh] w-[85vw] min-w-0 flex-col overflow-hidden rounded-lg bg-white shadow-xl">
-        <div className="flex shrink-0 items-center justify-between border-b border-gray-200 px-4 py-3">
-          <div className="min-w-0 max-w-[60%]">
-            <div className="truncate text-sm font-medium text-gray-800">{artifact.filename}</div>
-            {artifact.filepath && (
-              <div className="truncate text-[11px] text-gray-500" title={artifact.filepath}>
-                저장 위치: {artifact.filepath}
-              </div>
-            )}
-          </div>
-          <div className="flex shrink-0 gap-2">
-            <a
-              href={artifactPreviewUrl(artifact)}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={onClose}
-              className="btn-secondary inline-flex items-center gap-1 py-1 text-xs"
-            >
-              <Eye size={13} /> 새 탭
+        <ArtifactPreviewToolbar artifact={artifact} controls={[
+          <Tooltip key="open-tab" content="새 탭" align="end">
+            <a href={artifactPreviewUrl(artifact)} target="_blank" rel="noopener noreferrer" onClick={onClose} className="toolbar-action" aria-label="새 탭">
+              <Eye size={18} strokeWidth={1.75} aria-hidden="true" />
             </a>
-            <button
-              type="button"
-              onClick={() => downloadUrl(fileUrl, artifact.filename).catch(error => alert(error.message))}
-              className="btn-secondary inline-flex items-center gap-1 py-1 text-xs"
-            >
-              <Download size={13} /> 다운로드
+          </Tooltip>,
+          <Tooltip key="download" content="다운로드" align="end">
+            <button type="button" onClick={() => downloadUrl(fileUrl, artifact.filename).catch(error => alert(error.message))} className="toolbar-action" aria-label="다운로드">
+              <Download size={18} strokeWidth={1.75} aria-hidden="true" />
             </button>
-            <button type="button" className="btn-secondary inline-flex items-center gap-1 py-1 text-xs" onClick={onClose}>
-              <X size={13} /> 닫기
+          </Tooltip>,
+          <Tooltip key="close" content="닫기" align="end">
+            <button type="button" className="toolbar-action" aria-label="닫기" onClick={onClose}>
+              <X size={18} strokeWidth={1.75} aria-hidden="true" />
             </button>
-          </div>
-        </div>
+          </Tooltip>
+        ]} />
         <Suspense fallback={<div className="flex flex-1 items-center justify-center"><Loader2 size={24} className="animate-spin text-gray-400" /></div>}>
           <ArtifactPreviewContent
             artifact={artifact}
@@ -144,23 +132,13 @@ export function ArtifactPreviewStandalonePage() {
   const fileUrl = artifactFileUrl(artifact);
   return (
     <div className="flex h-screen w-full min-w-0 flex-1 flex-col overflow-hidden bg-white">
-      <div className="flex w-full min-w-0 shrink-0 items-center justify-between border-b border-gray-200 px-4 py-3">
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium text-gray-800">{artifact.filename}</div>
-          {artifact.filepath && (
-            <div className="truncate text-[11px] text-gray-500" title={artifact.filepath}>
-              저장 위치: {artifact.filepath}
-            </div>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={() => downloadUrl(fileUrl, artifact.filename).catch(error => alert(error.message))}
-          className="btn-secondary ml-2 inline-flex shrink-0 items-center gap-1 py-1 text-xs"
-        >
-          <Download size={13} /> 다운로드
-        </button>
-      </div>
+      <ArtifactPreviewToolbar artifact={artifact} controls={[
+        <Tooltip key="download" content="다운로드" align="end">
+          <button type="button" onClick={() => downloadUrl(fileUrl, artifact.filename).catch(error => alert(error.message))} className="toolbar-action" aria-label="다운로드">
+            <Download size={18} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </Tooltip>
+      ]} />
       <Suspense fallback={<div className="flex flex-1 items-center justify-center"><Loader2 size={24} className="animate-spin text-gray-400" /></div>}>
         <ArtifactPreviewContent artifact={artifact} {...preview} />
       </Suspense>

@@ -288,12 +288,27 @@ function page(title: string, body: string) {
 <style>
 body{margin:0;background:#eef2f7;color:#111827;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 header{height:58px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;border-bottom:1px solid #dbe2ea;background:#fff;box-shadow:0 1px 8px rgba(15,23,42,.04)}
+:root:is([data-platform='darwin'],[data-platform='win32']) .admin-window-header{-webkit-app-region:drag}
+:root[data-platform='darwin'] .admin-window-header{padding-left:84px}
+:root[data-platform='win32'] .admin-window-header{padding-right:max(14px,calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw) + 8px))}
+.admin-window-header a{-webkit-app-region:no-drag}
 main{max-width:1100px;margin:0 auto;padding:20px}
 p{font-size:16px}
 a{font-size:16px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .student-layout{grid-template-columns:minmax(0,2fr) minmax(320px,1fr);align-items:start}.stack{display:grid;gap:16px}
-.admin-controls{display:grid;grid-template-columns:115px 86px 86px minmax(150px,.8fr) minmax(280px,2fr) minmax(170px,.9fr) auto;gap:10px;align-items:end}
+.admin-scroll{overflow-x:auto}
+.admin-scroll::-webkit-scrollbar{height:8px}
+.admin-scroll::-webkit-scrollbar-track:horizontal{background:#f3f4f6}
+.admin-scroll::-webkit-scrollbar-thumb:horizontal{background:#9ca3af;border-radius:999px}
+.admin-controls{position:relative;display:flex;gap:10px;align-items:end;white-space:nowrap;min-height:65px}
+.admin-controls .field{flex:1 0 var(--control-width,86px)}
+#runToggle{flex:0 0 var(--control-width)}
+#adminOverflowTrigger{margin-left:auto;flex:none;width:44px;padding:0;font-size:23px;anchor-name:--admin-overflow}
+#adminOverflowTrigger[hidden]{position:absolute;display:inline-flex;visibility:hidden;right:0}
+#adminOverflow{position:fixed;position-anchor:--admin-overflow;inset:auto;top:calc(anchor(bottom) + 6px);right:anchor(right);margin:0;width:min(340px,calc(100vw - 32px));height:max-content;max-height:calc(100dvh - 4rem);overflow:auto;box-sizing:border-box;padding:10px;border:1px solid #dbe2ea;border-radius:8px;background:white;box-shadow:0 8px 22px rgba(15,23,42,.12)}
+#adminOverflow:popover-open{display:flex;flex-wrap:wrap;align-items:end;gap:10px}
+#adminOverflow .field{flex:0 0 min(100%,var(--control-width,86px))}
 .field{display:grid;gap:6px;min-width:0}
 .card{border:1px solid #dbe2ea;background:#fff;border-radius:8px;padding:18px;box-shadow:0 8px 22px rgba(15,23,42,.05)}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -311,7 +326,7 @@ th,td{border:1px solid #e5e7eb;padding:8px;text-align:left;font-size:13px}
 th{background:#f9fafb;color:#4b5563}
 .muted{color:#6b7280;font-size:15px}.danger{color:#dc2626}.ok{color:#15803d}.guide{line-height:1.75;font-size:16px}.guide p{font-size:16px}.guide h1{font-size:24px}.guide h2{font-size:20px}.guide h3{font-size:18px}.guide ul,.guide ol{padding-left:22px}.guide blockquote{margin:16px 0;padding:8px 16px;border-left:4px solid #94a3b8;background:#f8fafc;color:#475569}.guide table{margin:14px 0}.guide th{font-weight:700}
 .teacher-board-header{height:76px;padding:0 32px;gap:24px}.teacher-board-header>strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:clamp(24px,2vw,32px);font-weight:800}.teacher-board-toolbar{display:flex;flex:0 0 auto;align-items:center;gap:12px;flex-wrap:nowrap;white-space:nowrap}.teacher-board-status{display:inline-flex;align-items:center;min-height:46px;padding:0 16px;border-radius:999px;background:#dcfce7;color:#166534;font-size:20px;font-weight:800}.teacher-board-status.danger{background:#fee2e2;color:#b91c1c}.teacher-board-toolbar select{width:auto;min-width:132px;height:48px;padding:0 40px 0 16px;font-size:20px;font-weight:800}.teacher-board{max-width:1680px;padding:24px 32px 36px}.board-access-card{display:flex;align-items:baseline;justify-content:center;gap:20px;padding:16px 22px!important}.board-access-card .muted{flex:0 0 auto;font-size:20px;font-weight:700}.board-access-card .board-access-url{margin-top:0!important;font-size:clamp(30px,3vw,44px)!important;line-height:1.15}.teacher-board .summary{gap:24px;margin:18px 0;padding:16px 20px;border-width:2px;border-radius:12px}.teacher-board .summary span{font-size:22px}.teacher-board .complete-badge{padding:7px 14px;font-size:18px}.teacher-board #submissions{overflow-x:auto;border-radius:10px;box-shadow:0 4px 16px rgba(15,23,42,.06)}.teacher-board table{min-width:1180px}.teacher-board th,.teacher-board td{padding:12px 10px;font-size:18px;line-height:1.35}.teacher-board th{font-size:17px;white-space:nowrap}.teacher-board td:nth-child(-n+2){text-align:center}.teacher-board td:nth-child(4),.teacher-board td:nth-child(5),.teacher-board td:nth-child(6),.teacher-board td:nth-child(7){white-space:nowrap}.teacher-board td:nth-child(7){font-size:20px;font-weight:800}.teacher-board td .muted,.teacher-board td a{font-size:17px}.teacher-board input[type=checkbox]{width:24px;height:24px;cursor:pointer}.teacher-board .row{flex-wrap:nowrap}.teacher-board td button{height:42px;font-size:17px}
-@media(max-width:900px){.grid,.student-layout,.admin-controls,.student-fields{grid-template-columns:1fr}main{padding:14px}header{padding:0 14px}}
+@media(max-width:900px){.grid,.student-layout,.student-fields{grid-template-columns:1fr}main{padding:14px}header{padding:0 14px}}
 @media(max-width:900px){.teacher-board-header{height:auto;min-height:70px;padding:10px 14px}.teacher-board-header>strong{font-size:22px}.teacher-board-toolbar{gap:8px}.teacher-board-status{min-height:42px;padding:0 12px;font-size:17px}.teacher-board-toolbar select{min-width:112px;height:44px;padding-left:12px;font-size:17px}.teacher-board{padding:16px 14px 28px}.board-access-card{align-items:center;gap:8px;flex-direction:column}.board-access-card .board-access-url{font-size:28px!important}.teacher-board .summary{gap:12px}.teacher-board .summary span{font-size:19px}}
 </style>
 </head>
@@ -650,19 +665,21 @@ async function submissionStatusForRun(runId: string | number, sort: string) {
 app.get(['/', '/admin'], requireLocal, (_req, res) => {
   const ips = localIps();
   res.send(page('평가 실시 관리', `
-<header><strong>평가 실시 관리</strong><div class="row"><span class="muted">관리 ${ADMIN_PORT} / 교사 ${TEACHER_PORT} / 학생 ${STUDENT_PORT}</span><a id="exitBtn" class="button secondary" href="app://launcher">종료</a></div></header>
+<header class="admin-window-header"><strong>평가 실시 관리</strong><div class="row"><span class="muted">관리 ${ADMIN_PORT} / 교사 ${TEACHER_PORT} / 학생 ${STUDENT_PORT}</span><a id="exitBtn" class="button secondary" href="app://launcher">종료</a></div></header>
 <main>
   <div class="card">
     <h2>평가 실시</h2>
     <div class="admin-controls">
-      <div class="field"><label>학년도</label><select id="year"></select></div>
-      <div class="field"><label>학기</label><select id="semester"></select></div>
-      <div class="field"><label>학년</label><select id="grade"></select></div>
-      <div class="field"><label>과목</label><select id="subject"></select></div>
-      <div class="field"><label>영역</label><select id="domain"></select></div>
-      <div class="field"><label>강의실</label><select id="class"></select></div>
-      <button id="runToggle">시작</button>
+      <div class="field" style="--control-width:115px"><label for="year">학년도</label><select id="year"></select></div>
+      <div class="field"><label for="semester">학기</label><select id="semester"></select></div>
+      <div class="field"><label for="grade">학년</label><select id="grade"></select></div>
+      <div class="field" style="--control-width:150px"><label for="subject">과목</label><select id="subject"></select></div>
+      <div class="field" style="--control-width:280px"><label for="domain">영역</label><select id="domain"></select></div>
+      <div class="field" style="--control-width:170px"><label for="class">강의실</label><select id="class"></select></div>
+      <button id="runToggle" style="--control-width:104px">시작</button>
+      <button id="adminOverflowTrigger" class="secondary" type="button" popovertarget="adminOverflow" aria-label="숨겨진 도구" title="숨겨진 도구" hidden>»</button>
     </div>
+    <div id="adminOverflow" popover aria-label="숨겨진 도구 모음" role="group"></div>
     <div style="display:flex;align-items:center;gap:12px;margin-top:8px">
       <div id="links" style="flex:1"></div>
       <label id="targetFilter" class="row" style="margin:0;font-size:15px;font-weight:600;cursor:pointer"><input id="absentOnly" type="checkbox" style="width:auto;height:auto"> 미실시자만</label>
@@ -674,7 +691,7 @@ app.get(['/', '/admin'], requireLocal, (_req, res) => {
       <select id="sort" style="width:auto;height:36px;font-size:14px"><option value="recent">제출순</option><option value="default">학번순</option></select>
     </div>
     <div id="summary" class="summary"></div>
-    <div id="submissions"></div>
+    <div id="submissions" class="admin-scroll"></div>
   </div>
 </main>
 <script id="pageConfig" type="application/json">${JSON.stringify({ teacherBase: `${ips[0] || '127.0.0.1'}:${TEACHER_PORT}`, studentBase: `${ips[0] || '127.0.0.1'}:${STUDENT_PORT}` }).replace(/</g, '\\u003c')}</script>

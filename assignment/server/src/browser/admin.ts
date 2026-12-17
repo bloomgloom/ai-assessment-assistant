@@ -1,5 +1,39 @@
 // @ts-nocheck
+document.documentElement.dataset.platform = window.assessmentDesktop?.platform || '';
 const yearSel=document.querySelector('#year'), semesterSel=document.querySelector('#semester'), gradeSel=document.querySelector('#grade'), subjectSel=document.querySelector('#subject'), domainSel=document.querySelector('#domain'), classSel=document.querySelector('#class');
+
+function setupAdminToolbar() {
+  const trigger = document.querySelector('#adminOverflowTrigger');
+  const row = trigger.parentElement;
+  const panel = document.querySelector('#adminOverflow');
+  const controls = [...row.children].filter(control => control !== trigger);
+  const widths = controls.map(control => parseFloat(getComputedStyle(control).getPropertyValue('--control-width')) || 86);
+  let currentCount = controls.length;
+
+  const update = () => {
+    const gap = parseFloat(getComputedStyle(row).columnGap);
+    const fullWidth = widths.reduce((sum, width) => sum + width, 0) + gap * (widths.length - 1);
+    let nextCount = controls.length;
+    if (fullWidth > row.clientWidth) {
+      let remaining = row.clientWidth - trigger.offsetWidth;
+      nextCount = widths.findIndex(width => (remaining -= width + gap) < 0);
+    }
+    if (nextCount === currentCount) return;
+    if (nextCount < currentCount) {
+      panel.prepend(...controls.slice(nextCount, currentCount));
+    } else {
+      trigger.before(...controls.slice(currentCount, nextCount));
+    }
+    currentCount = nextCount;
+    trigger.hidden = nextCount === controls.length;
+    if (trigger.hidden && panel.matches(':popover-open')) panel.hidePopover();
+  };
+
+  update();
+  new ResizeObserver(update).observe(row);
+}
+
+setupAdminToolbar();
 const pageConfig=JSON.parse(document.getElementById('pageConfig').textContent||'{}');
 const teacherBase=pageConfig.teacherBase;
 const studentBase=pageConfig.studentBase;

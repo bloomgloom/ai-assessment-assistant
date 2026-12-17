@@ -24,6 +24,7 @@ interface DesktopSaveFileResult {
 interface Window {
   __hasUnsavedChanges?: boolean;
   assessmentDesktop?: {
+    platform?: string;
     setDisplaySleepPrevention?: (enabled: boolean) => Promise<boolean>;
     saveFile?: (filename: string, data: ArrayBuffer) => Promise<DesktopSaveFileResult>;
     openFiles?: (options?: DesktopOpenFilesOptions) => Promise<DesktopOpenFilesResult>;

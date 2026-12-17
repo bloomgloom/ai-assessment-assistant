@@ -71,7 +71,7 @@ export function SettingsContent({
   const defaultModel = settings.model || DEFAULT_MODELS[settings.provider] || '미지정';
 
   return (
-    <div className="flex-1 min-h-0 overflow-auto scrollbar-stable">
+    <div className="horizontal-scrollbar flex-1 min-h-0 overflow-auto scrollbar-stable">
       <div className="min-w-[720px] max-w-5xl px-6 pt-6 pb-32">
       {activeTab === 'ai' && (
       <div className="space-y-6">

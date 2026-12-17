@@ -51,14 +51,14 @@ function getWindowStatePath() {
 }
 
 function normalizeWindowBounds(bounds) {
-  if (!bounds || !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) {
+  if (!bounds || !Number.isFinite(bounds.width) || bounds.width <= 0 || !Number.isFinite(bounds.height)) {
     return DEFAULT_WINDOW_BOUNDS;
   }
 
   const candidate = {
     x: Number.isFinite(bounds.x) ? Math.round(bounds.x) : 0,
     y: Number.isFinite(bounds.y) ? Math.round(bounds.y) : 0,
-    width: Math.max(1100, Math.round(bounds.width)),
+    width: Math.round(bounds.width),
     height: Math.max(720, Math.round(bounds.height)),
   };
   const workArea = screen.getDisplayMatching(candidate).workArea;
@@ -420,6 +420,7 @@ function launcherHtml() {
     justify-content: center;
     padding: 48px;
   }
+  .window-drag { position: fixed; inset: 0 0 auto; height: 44px; -webkit-app-region: drag; }
   .wrap { width: min(1040px, 100%); }
   h1 {
     margin: 0;
@@ -482,13 +483,14 @@ function launcherHtml() {
     font-size: 13px;
   }
   @media (max-width: 760px) {
-    main { padding: 24px; }
+    main { padding: 48px 24px 24px; }
     .grid { grid-template-columns: 1fr; }
     h1 { font-size: 28px; }
   }
 </style>
 </head>
 <body>
+<div class="window-drag" aria-hidden="true"></div>
 <main>
   <div class="wrap">
     <div class="grid">
@@ -597,9 +599,16 @@ async function createWindow() {
   const windowState = loadWindowState();
   mainWindow = new BrowserWindow({
     ...windowState.bounds,
-    minWidth: 1100,
     minHeight: 720,
     title: 'AI Assessment Assistant',
+    ...(process.platform === 'darwin' && {
+      titleBarStyle: 'hidden',
+      trafficLightPosition: { x: 14, y: 14 },
+    }),
+    ...(process.platform === 'win32' && {
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { color: '#ffffff', symbolColor: '#374151', height: 44 },
+    }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

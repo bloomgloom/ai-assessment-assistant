@@ -1,3 +1,6 @@
+import type { ReactNode } from 'react';
+import { Tooltip } from '../../components/common/Tooltip';
+
 interface RecordsCollapsedTreeClass {
   id: number;
   year: number;
@@ -65,6 +68,17 @@ function groupClasses(items: RecordsCollapsedTreeClass[]) {
   return groups;
 }
 
+function CollapsedTreeButton({ label, onClick, className, children }: {
+  label: string;
+  onClick: () => void;
+  className: string;
+  children: ReactNode;
+}) {
+  return <Tooltip content={label}>
+    <button type="button" className={className} onClick={onClick} aria-label={label}>{children}</button>
+  </Tooltip>;
+}
+
 export function RecordsCollapsedTree({
   classes,
   selectedClassId,
@@ -77,7 +91,7 @@ export function RecordsCollapsedTree({
   const collapsedDot = <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-orange-400 border border-white z-10" />;
 
   return (
-    <div className="flex-1 overflow-auto scrollbar-stable py-2 px-2">
+    <div className="collapsed-tree-scroll min-h-0 flex-1 overflow-y-auto py-2">
       <div className="flex flex-col items-center gap-0.5 py-1">
         {groups.map(ysg => {
           const ysKey = `y${ysg.year}s${ysg.semester}`;
@@ -87,24 +101,22 @@ export function RecordsCollapsedTree({
 
           return (
             <div key={`${ysg.year}-${ysg.semester}`} className="flex flex-col items-center gap-0.5">
-              <button
-                type="button"
+              <CollapsedTreeButton
                 className={`${box} bg-slate-600 text-white cursor-pointer hover:bg-slate-500 ${!yOpen ? 'opacity-50' : ''}`}
                 onClick={() => onToggleOpen(yKey)}
-                title={yOpen ? `${ysg.year}학년도 접기` : `${ysg.year}학년도 펼치기`}
+                label={yOpen ? `${ysg.year}학년도 접기` : `${ysg.year}학년도 펼치기`}
               >
                 {String(ysg.year).slice(-2)}
                 {!yOpen && collapsedDot}
-              </button>
-              <button
-                type="button"
+              </CollapsedTreeButton>
+              <CollapsedTreeButton
                 className={`${box} ${ysg.semester === 1 ? 'bg-sky-200 text-sky-800 hover:bg-sky-300' : 'bg-amber-200 text-amber-800 hover:bg-amber-300'} cursor-pointer ${!ysOpen ? 'opacity-50' : ''}`}
                 onClick={() => onToggleOpen(ysKey)}
-                title={ysOpen ? `${ysg.semester}학기 접기` : `${ysg.semester}학기 펼치기`}
+                label={ysOpen ? `${ysg.semester}학기 접기` : `${ysg.semester}학기 펼치기`}
               >
                 {ysg.semester === 1 ? '전' : '후'}
                 {!ysOpen && collapsedDot}
-              </button>
+              </CollapsedTreeButton>
 
               {yOpen && ysOpen && (
                 <>
@@ -114,44 +126,41 @@ export function RecordsCollapsedTree({
                     const gOpen = getNodeOpen(gKey);
                     return (
                       <div key={gg.grade} className="flex flex-col items-center gap-0.5">
-                        <button
-                          type="button"
+                        <CollapsedTreeButton
                           className={`${box} bg-gray-900 text-white cursor-pointer hover:bg-gray-700 ${!gOpen ? 'opacity-50' : ''}`}
                           onClick={() => onToggleOpen(gKey)}
-                          title={gOpen ? `${gg.grade}학년 접기` : `${gg.grade}학년 펼치기`}
+                          label={gOpen ? `${gg.grade}학년 접기` : `${gg.grade}학년 펼치기`}
                         >
                           {gg.grade}
                           {!gOpen && collapsedDot}
-                        </button>
+                        </CollapsedTreeButton>
 
                         {gOpen && gg.subs.map((sg, si) => {
                           const subKey = `y${ysg.year}s${ysg.semester}g${sg.grade}_${sg.subject}`;
                           const subOpen = getNodeOpen(subKey);
                           return (
                             <div key={sg.subject} className="flex flex-col items-center gap-0.5">
-                              <button
-                                type="button"
+                              <CollapsedTreeButton
                                 className={`${box} bg-gray-500 text-white cursor-pointer hover:bg-gray-400 ${!subOpen ? 'opacity-50' : ''}`}
                                 onClick={() => onToggleOpen(subKey)}
-                                title={subOpen ? `${sg.subject} 접기` : `${sg.subject} 펼치기`}
+                                label={subOpen ? `${sg.subject} 접기` : `${sg.subject} 펼치기`}
                               >
                                 {sg.subject.slice(0, 1)}
                                 {!subOpen && collapsedDot}
-                              </button>
+                              </CollapsedTreeButton>
 
                               {subOpen && sg.items.map(c => (
-                                <button
+                                <CollapsedTreeButton
                                   key={c.id}
-                                  type="button"
                                   className={`flex h-8 w-8 items-center justify-center rounded border text-xs font-bold transition-colors ${selectedClassId === c.id
                                     ? 'border-blue-400 bg-blue-600 text-white shadow-sm'
                                     : 'border-gray-200 bg-white text-gray-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700'
                                     }`}
                                   onClick={() => onSelectClass(c)}
-                                  title={formatClassLabel(c)}
+                                  label={formatClassLabel(c)}
                                 >
                                   {roomIconLabel(c.room)}
-                                </button>
+                                </CollapsedTreeButton>
                               ))}
                               {si < gg.subs.length - 1 && subOpen && (
                                 <div className="h-px w-8 bg-gray-100 my-0.5" />

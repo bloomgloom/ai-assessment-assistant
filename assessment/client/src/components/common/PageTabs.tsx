@@ -1,4 +1,5 @@
 import { ReactNode } from 'react';
+import { ToolbarOverflow } from './ToolbarOverflow';
 
 export interface PageTab<T extends string> {
   value: T;
@@ -21,22 +22,21 @@ export interface PageTabsConfig<T extends string = string> {
 }
 
 export function PageTabs<T extends string>({ value, tabs, onChange }: PageTabsConfig<T>) {
-  return (
-    <div className="flex border-b border-gray-200 bg-white shrink-0 px-5">
-      {tabs.map(tab => {
-        const active = value === tab.value;
-        const color = tab.color || 'blue';
-        return (
-          <button
-            key={tab.value}
-            className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors flex items-center gap-1.5 ${active ? activeClass[color] : 'border-transparent text-gray-500 hover:text-gray-700'}`}
-            onClick={() => onChange(tab.value)}
-          >
-            {tab.icon}
-            {tab.label}
-          </button>
-        );
-      })}
-    </div>
-  );
+  const controls = tabs.map(tab => {
+    const active = value === tab.value;
+    const color = tab.color || 'blue';
+    return (
+      <button
+        key={tab.value}
+        type="button"
+        aria-pressed={active}
+        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${active ? activeClass[color] : 'border-transparent text-gray-500 hover:text-gray-700'}`}
+        onClick={() => onChange(tab.value)}
+      >
+        {tab.icon}
+        {tab.label}
+      </button>
+    );
+  });
+  return <ToolbarOverflow className="border-b border-gray-200 bg-white px-4" controls={controls} />;
 }

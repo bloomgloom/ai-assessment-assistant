@@ -4,6 +4,8 @@ import { artifactsApi, assignmentConfigsApi } from '../lib/api';
 import { downloadUrl } from '../lib/desktopFiles';
 import { openArtifactPreview } from '../lib/artifactPreview';
 import { X, Loader2, Download } from 'lucide-react';
+import { ArtifactPreviewToolbar } from './ArtifactPreviewToolbar';
+import { Tooltip } from './common/Tooltip';
 import { artifactExtension, CompactArtifactBadge, CompactArtifactCell } from './common/CompactArtifactCell';
 
 const ArtifactPreviewContent = lazy(() => import('./ArtifactPreviewContent'));
@@ -137,23 +139,13 @@ export function ArtifactStandalonePage() {
 
   return (
     <div className="flex h-screen w-full min-w-0 flex-1 flex-col overflow-hidden bg-white">
-      <div className="flex w-full min-w-0 shrink-0 items-center justify-between border-b border-gray-200 px-4 py-3">
-        <div className="min-w-0 flex-1">
-          <div className="truncate font-medium text-sm text-gray-800">{artifact.filename}</div>
-          {artifact.filepath && (
-            <div className="truncate text-[11px] text-gray-500" title={artifact.filepath}>
-              저장 위치: {artifact.filepath}
-            </div>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={() => downloadUrl(artifactsApi.fileUrl(artifact.id), artifact.filename).catch((error) => alert(error.message))}
-          className="btn-secondary ml-2 shrink-0 text-xs py-1"
-        >
-          <Download size={13} /> 다운로드
-        </button>
-      </div>
+      <ArtifactPreviewToolbar artifact={artifact} controls={[
+        <Tooltip key="download" content="다운로드" align="end">
+          <button type="button" onClick={() => downloadUrl(artifactsApi.fileUrl(artifact.id), artifact.filename).catch(error => alert(error.message))} className="toolbar-action" aria-label="다운로드">
+            <Download size={18} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </Tooltip>
+      ]} />
       <Suspense fallback={<div className="flex flex-1 items-center justify-center"><Loader2 size={24} className="animate-spin text-gray-400" /></div>}>
         <ArtifactPreviewContent
           artifact={artifact}

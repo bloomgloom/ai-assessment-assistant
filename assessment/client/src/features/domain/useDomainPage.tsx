@@ -1,16 +1,18 @@
-import { Award, BookOpen, CalendarRange, ClipboardCheck, FileText, School, Sparkles } from 'lucide-react';
+import { Award, BookOpen, CalendarRange, ClipboardCheck, FileText, Layers, School, TextQuote } from 'lucide-react';
 import { type PageHeaderAction } from '../../components/common/PageHeaderActions';
 import { PageTab } from '../../components/common/PageTabs';
 import { DOMAIN_PAGE_TEXT, DOMAIN_TAB_TEXT, DomainTab } from './constants';
 import { useDomainController } from './useDomainController';
 import { useAiEnabled } from '../../hooks/useAiEnabled';
 import { useRecordsUnsavedStore } from '../../stores/recordsUnsavedStore';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { subscribeLessonJournalLinkChanged } from '../../components/common/LessonJournalLink';
 import { useWrittenExamWorkspace } from './useWrittenExamWorkspace';
 import { SubjectStandards, useEvaluationBackupActions } from './SubjectStandards';
+import { PageTreeToggle } from '../../components/common/PageTreeSidebarTitle';
 
 export function useDomainPage() {
+  const [treeCollapsed, setTreeCollapsed] = useState(() => localStorage.getItem('domainPage_treeCollapsed') === '1');
   const domain = useDomainController();
   const written = useWrittenExamWorkspace(domain.selectedSubject, domain.selectedDomain, domain.activeTab, domain.setIsDirty);
   const aiEnabled = useAiEnabled();
@@ -37,8 +39,8 @@ export function useDomainPage() {
     { ...DOMAIN_TAB_TEXT.subjectTabs.ratio, icon: <ClipboardCheck size={14} /> },
     { ...DOMAIN_TAB_TEXT.subjectTabs.lessonPlans, icon: <CalendarRange size={14} /> },
     { ...DOMAIN_TAB_TEXT.subjectTabs.activityRecords, icon: <BookOpen size={14} /> },
-    { ...DOMAIN_TAB_TEXT.subjectTabs.activitySummary, icon: <Sparkles size={14} /> },
-    { ...DOMAIN_TAB_TEXT.subjectTabs.comments, icon: <Sparkles size={14} /> },
+    { ...DOMAIN_TAB_TEXT.subjectTabs.activitySummary, icon: <Layers size={14} /> },
+    { ...DOMAIN_TAB_TEXT.subjectTabs.comments, icon: <TextQuote size={14} /> },
   ];
   const headerActions: PageHeaderAction[] = [
     ...(domain.selectedSubject && lessonTab ? [
@@ -48,19 +50,19 @@ export function useDomainPage() {
         title: '새로고침', ariaLabel: '새로고침',
       },
       {
-        kind: 'save' as const, key: 'lesson-save', label: '저장',
+        kind: 'save' as const, key: 'lesson-save',
         onClick: () => window.dispatchEvent(new Event('lesson-plan-save')),
         title: '저장', ariaLabel: '저장',
       },
-      {
-        kind: 'download' as const, key: 'lesson-download',
-        onClick: () => window.dispatchEvent(new Event('lesson-plan-download')),
-        title: '차시별 진도계획 다운로드', ariaLabel: '차시별 진도계획 다운로드',
-      },
     ] : []),
+    ...(domain.selectedSubject && domain.activeTab === 'lesson-plans' ? [{
+      kind: 'download' as const, key: 'lesson-download',
+      onClick: () => window.dispatchEvent(new Event('lesson-plan-download')),
+      title: '차시별 진도계획 다운로드', ariaLabel: '차시별 진도계획 다운로드',
+    }] : []),
     ...(domain.selectedSubject && !lessonTab && !standardsSubject ? [{
       kind: 'save' as const, key: 'save',
-      label: domain.saving ? DOMAIN_PAGE_TEXT.savingLabel : DOMAIN_PAGE_TEXT.saveLabel,
+      loading: domain.saving,
       onClick: domain.handleSave,
       disabled: domain.saving,
       title: DOMAIN_PAGE_TEXT.saveLabel,
@@ -72,12 +74,18 @@ export function useDomainPage() {
   return {
     sidebar: {
       title: DOMAIN_PAGE_TEXT.sidebarTitle,
+      collapsed: treeCollapsed,
+      footerAction: <PageTreeToggle collapsed={treeCollapsed} onClick={() => {
+        setTreeCollapsed(!treeCollapsed);
+        localStorage.setItem('domainPage_treeCollapsed', treeCollapsed ? '0' : '1');
+      }} />,
       upload: {
         label: DOMAIN_PAGE_TEXT.uploadLabel,
         loading: domain.uploadingDomains,
+        hideLabel: treeCollapsed,
         input: <input ref={domain.domainsFileRef} type="file" className="hidden" accept=".xlsx" onChange={domain.handleDomainsUpload} disabled={domain.uploadingDomains}/>,
       },
-      notices: [
+      notices: treeCollapsed ? [] : [
         {
           type: 'guide' as const,
           visible: domain.showGuide,
@@ -102,14 +110,7 @@ export function useDomainPage() {
       },
     },
     header: {
-      eyebrow: domain.selectedSubject
-        ? domain.selectedDomain
-          ? `${domain.selectedSubject.year}학년도 ${domain.selectedSubject.semester}학기 ${domain.selectedSubject.grade}학년 > ${domain.selectedSubject.subject}`
-          : `${domain.selectedSubject.year}학년도 ${domain.selectedSubject.semester}학기 ${domain.selectedSubject.grade}학년`
-        : undefined,
-      title: domain.selectedSubject
-        ? domain.selectedDomain ? domain.selectedDomain : domain.selectedSubject.subject
-        : DOMAIN_PAGE_TEXT.sidebarTitle,
+      title: domain.selectedDomain || domain.selectedSubject?.subject,
       actions: written.active ? written.actions : headerActions,
     },
     tabs: domain.selectedSubject ? {

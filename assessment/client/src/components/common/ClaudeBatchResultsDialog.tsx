@@ -60,7 +60,7 @@ export function ClaudeBatchResultsDialog({ title = 'Claude 배치 결과', subti
 
   if (jobs.length === 0) return null;
 
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => { if (!busy) onClose(); }}>
     <div className="w-[48rem] max-w-[calc(100vw-2rem)] rounded-lg border border-gray-200 bg-white shadow-xl" onClick={event => event.stopPropagation()}>
       <div className="flex items-center justify-between border-b border-gray-100 px-5 py-4">
         <div><h3 className="text-sm font-semibold text-gray-900">{title}</h3><p className="mt-1 text-xs text-gray-500">{subtitle}</p></div>
@@ -69,7 +69,7 @@ export function ClaudeBatchResultsDialog({ title = 'Claude 배치 결과', subti
             disabled={busy || !ready.length} onClick={() => void check()}>
             {checkingAll ? '전체 확인 중...' : '전체 확인'}
           </button>
-          <button type="button" className="rounded px-2 py-1 text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-700" onClick={onClose}>닫기</button>
+          <button type="button" className="rounded px-2 py-1 text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-50" onClick={onClose} disabled={busy}>닫기</button>
         </div>
       </div>
       <div className="max-h-[65vh] overflow-auto p-4">

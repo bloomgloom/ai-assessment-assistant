@@ -2,6 +2,7 @@ import { isValidElement, ReactNode } from 'react';
 import { Download, FileSpreadsheet, Link2, Plus, Trash2 } from 'lucide-react';
 import { TreeView } from './TreeView';
 import { TreeEditingItem, TreeIconButton, TreeNodeLike, TreeNodeView } from './TreeNodeView';
+import { Tooltip } from './Tooltip';
 
 interface PageTreeSidebarEmptyConfig {
   icon?: ReactNode;
@@ -50,6 +51,7 @@ export type PageTreeSidebarTreeContent<T> = ReactNode | PageTreeSidebarTreeConfi
 
 interface PageTreeSidebarTreeProps<T> {
   tree: PageTreeSidebarTreeContent<T>;
+  collapsed?: boolean;
 }
 
 function isTreeConfig<T>(tree: PageTreeSidebarTreeContent<T>): tree is PageTreeSidebarTreeConfig<T> {
@@ -140,8 +142,54 @@ function renderTreeNode<T extends TreeNodeLike<T>>(nodeConfig: PageTreeSidebarNo
   );
 }
 
-export function PageTreeSidebarTree<T extends TreeNodeLike<T>>({ tree }: PageTreeSidebarTreeProps<T>) {
+function CompactTreeNode<T extends TreeNodeLike<T>>({ item, config }: { item: T; config: PageTreeSidebarNodeConfig<T> }) {
+  const key = item.key ?? item.path ?? item.label;
+  const children = item.children ?? [];
+  const open = config.openStates?.[key] ?? true;
+  const hasChildren = children.length > 0;
+  const selected = config.selected?.(item);
+  const selectable = config.clickable?.(item);
+  const number = item.label.match(/^\d+/)?.[0] ?? '';
+  const label = item.kind === 'year' ? number.slice(-2)
+    : item.kind === 'semester' ? (number === '1' ? '전' : '후')
+    : item.kind === 'grade' ? number : Array.from(item.label)[0];
+  const colors = item.kind === 'year' ? 'bg-slate-600 text-white hover:bg-slate-500'
+    : item.kind === 'semester' ? (number === '1' ? 'bg-sky-200 text-sky-800 hover:bg-sky-300' : 'bg-amber-200 text-amber-800 hover:bg-amber-300')
+    : item.kind === 'grade' ? 'bg-gray-900 text-white hover:bg-gray-700'
+    : selected ? 'bg-blue-600 text-white'
+    : item.kind === 'subject' ? 'bg-gray-500 text-white hover:bg-gray-400'
+    : 'border border-gray-200 bg-white text-gray-700 hover:bg-blue-50';
+
+  return (
+    <div className="flex flex-col items-center gap-0.5">
+      <Tooltip content={item.label}>
+        <button type="button" aria-label={item.label} aria-expanded={hasChildren ? open : undefined}
+          aria-pressed={selectable ? Boolean(selected) : undefined}
+          disabled={!selectable && !hasChildren}
+          className={`relative flex h-8 w-8 items-center justify-center rounded text-xs font-bold shadow-sm ${colors} ${hasChildren && !open ? 'opacity-50' : ''}`}
+          onClick={() => {
+            if (selectable) config.onSelect?.(item);
+            if (hasChildren && (!selectable || !open || selected)) config.onToggleOpen?.(key);
+          }}
+        >
+          {label}
+          {hasChildren && !open && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full border border-white bg-orange-400" />}
+        </button>
+      </Tooltip>
+      {open && children.map(child => <CompactTreeNode key={child.key ?? child.path ?? child.label} item={child} config={config} />)}
+    </div>
+  );
+}
+
+export function PageTreeSidebarTree<T extends TreeNodeLike<T>>({ tree, collapsed }: PageTreeSidebarTreeProps<T>) {
   if (!isTreeConfig(tree)) return <>{tree}</>;
+  if (collapsed && tree.node) {
+    const config = tree.node;
+    return <div className="collapsed-tree-scroll flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto py-3">
+      {tree.nodes.length ? tree.nodes.map(item => <CompactTreeNode key={item.key ?? item.path ?? item.label} item={item} config={config} />)
+        : <p className="text-xs text-gray-400">없음</p>}
+    </div>;
+  }
   const renderNode = tree.renderNode || (tree.node ? renderTreeNode(tree.node) : undefined);
   if (!renderNode) return null;
 

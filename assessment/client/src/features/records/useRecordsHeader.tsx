@@ -1,8 +1,9 @@
 import { RefObject } from 'react';
 import { type PageHeaderAction } from '../../components/common/PageHeaderActions';
-import { ExecutionModeMenu, HeaderFilterSelect, HeaderImportMenu, HeaderViewToggleGroup } from '../../components/common/HeaderViewControls';
+import { ExecutionModeMenu, HeaderColumnFilter, HeaderImportMenu, HeaderViewToggleGroup } from '../../components/common/HeaderViewControls';
 import { ClassItem } from './types';
 import { isWrittenExamFilter, writtenExamFilter } from './constants';
+import type { RecordAction } from '../../hooks/useRecordActions';
 
 interface UseRecordsHeaderOptions {
   selectedClass: ClassItem | null;
@@ -14,6 +15,7 @@ interface UseRecordsHeaderOptions {
   claudeBatchJobCount: number;
   canShowScoring: boolean;
   canShowComments: boolean;
+  canGenerateInFilter: boolean;
   setShowScoring: (value: boolean) => void;
   setShowComments: (value: boolean) => void;
   setShowComprehensive: (value: boolean) => void;
@@ -32,11 +34,11 @@ interface UseRecordsHeaderOptions {
   spellcheckingCount: number;
   selectedStudentCount: number;
   handleExport: (type: 'comments' | 'scoring') => void;
-  saving: boolean;
+  isDirty: boolean;
+  activeRecordAction: RecordAction | null;
   handleSaveAll: () => void;
   deleting: boolean;
   handleDeleteContent: () => void;
-  uploadingFullRecords: boolean;
   fullRecordsInputRef: RefObject<HTMLInputElement>;
   handleImportFullRecords: (e: React.ChangeEvent<HTMLInputElement>) => void;
   handleExportFullRecords: () => void;
@@ -54,6 +56,7 @@ export function useRecordsHeader({
   claudeBatchJobCount,
   canShowScoring,
   canShowComments,
+  canGenerateInFilter,
   setShowScoring,
   setShowComments,
   setShowComprehensive,
@@ -72,17 +75,19 @@ export function useRecordsHeader({
   spellcheckingCount,
   selectedStudentCount,
   handleExport,
-  saving,
+  isDirty,
+  activeRecordAction,
   handleSaveAll,
   deleting,
   handleDeleteContent,
-  uploadingFullRecords,
   fullRecordsInputRef,
   handleImportFullRecords,
   handleExportFullRecords,
   aiEnabled,
   claudeBatchAvailable,
 }: UseRecordsHeaderOptions) {
+  const saving = activeRecordAction === 'save';
+  const recordActionBusy = activeRecordAction !== null;
   const writtenSelected = isWrittenExamFilter(domainFilter);
   const showDomainControls = showScoring || showComments;
   const showEditableRecords = showComprehensive || (!writtenSelected && (showScoring || showComments));
@@ -103,24 +108,25 @@ export function useRecordsHeader({
     if (target === 'comprehensive') setShowComprehensive(nextComprehensive);
   };
 
-  const leading = selectedClass ? (
-    <div className="flex min-w-0 items-center gap-2">
+  const leading = selectedClass ? [
       <HeaderViewToggleGroup
+        key="views"
         options={[
           { value: 'scoring', label: '채점', active: showScoring, enabled: canShowScoring },
           { value: 'comments', label: '기록', active: showComments, enabled: canShowComments },
           { value: 'comprehensive', label: '세특', active: showComprehensive },
         ]}
         onToggle={toggleView}
-      />
+      />,
 
-      {showDomainControls && (
-        <HeaderFilterSelect
+      showDomainControls && (
+        <HeaderColumnFilter
+          key="domain-filter"
           aria-label="평가 영역 선택"
+          allLabel="전체 영역 보기"
           value={domainFilter}
-          onChange={(e) => setDomainFilter(e.target.value)}
+          onChange={setDomainFilter}
         >
-          <option value="all">전체 영역 보기</option>
           {showScoring && writtenExams.map(exam => <option key={writtenExamFilter(exam.domain_name)} value={writtenExamFilter(exam.domain_name)}>{exam.domain_name}(지필)</option>)}
           {(showScoring || showComments) && selectedSubject?.fixedDomains.map((d: any) => (
             <option key={d.name} value={d.name}>{d.name}(수행)</option>
@@ -128,19 +134,18 @@ export function useRecordsHeader({
           {showComments && selectedSubject?.customDomains.map((d: any) => (
             <option key={d.name} value={d.name}>{d.name}(기록)</option>
           ))}
-        </HeaderFilterSelect>
-      )}
-    </div>
-  ) : undefined;
+        </HeaderColumnFilter>
+      ),
+  ] : undefined;
 
   const restoreAction: PageHeaderAction = {
     kind: 'restore', key: 'import-full',
     type: 'file',
-    loading: uploadingFullRecords,
+    loading: activeRecordAction === 'restore',
     inputRef: fullRecordsInputRef,
     accept: '.xlsx',
     onChange: handleImportFullRecords,
-    disabled: uploadingFullRecords,
+    disabled: recordActionBusy,
     title: '복원',
     ariaLabel: '채점 기록 복원',
   };
@@ -153,6 +158,7 @@ export function useRecordsHeader({
     disabled,
     immediateTitle,
     batchTitle,
+    proofreading,
   }: {
     menuKey: string;
     label: string;
@@ -161,9 +167,11 @@ export function useRecordsHeader({
     disabled: boolean;
     immediateTitle: string;
     batchTitle: string;
+    proofreading?: boolean;
   }) => <ExecutionModeMenu
     key={menuKey}
     label={label}
+    proofreading={proofreading}
     onImmediate={onImmediate}
     onBatch={onBatch}
     disabled={disabled}
@@ -177,7 +185,7 @@ export function useRecordsHeader({
     ...((showScoring || showComments) && domainFilter !== 'all' && !writtenSelected ? [{
       kind: 'upload' as const, key: 'bulk-artifact-upload',
       type: 'custom' as const,
-      render: () => <HeaderImportMenu loading={uploadingZip} disabled={uploadingZip} onZip={handleBulkZipUpload} onFolder={handleBulkFolderUpload}/>,
+      render: () => <HeaderImportMenu loading={uploadingZip} disabled={uploadingZip || recordActionBusy} onZip={handleBulkZipUpload} onFolder={handleBulkFolderUpload}/>,
     }] : []),
     ...(showGenerationActions ? [{
       kind: 'execute' as const, key: 'generation-actions',
@@ -187,7 +195,7 @@ export function useRecordsHeader({
         label: generationLabel,
         onImmediate: handleGenerateSelected,
         onBatch: handleStartClaudeBatch,
-        disabled: batchGenerating || !aiEnabled,
+        disabled: recordActionBusy || batchGenerating || !aiEnabled || !canGenerateInFilter,
         immediateTitle: `선택된 항목 ${generationLabel} 즉시 처리`,
         batchTitle: `선택된 항목 ${generationLabel} Claude 배치 처리`,
       }),
@@ -198,31 +206,33 @@ export function useRecordsHeader({
       render: () => renderExecutionMenu({
         menuKey: 'spellcheck',
         label: '교정',
+        proofreading: true,
         onImmediate: handleBatchSpellcheck,
         onBatch: handleStartClaudeSpellcheckBatch,
-        disabled: !!spellcheckProgress || spellcheckingCount > 0 || !aiEnabled,
+        disabled: recordActionBusy || !!spellcheckProgress || spellcheckingCount > 0 || !aiEnabled,
         immediateTitle: selectedStudentCount > 0 ? '선택한 행 즉시 교정' : '전체 행 즉시 교정',
         batchTitle: selectedStudentCount > 0 ? '선택한 행 Claude 배치 교정' : '전체 행 Claude 배치 교정',
       }),
     }] : []),
     ...(claudeBatchJobCount > 0 ? [{
       kind: 'result' as const, key: 'claude-batch-results',
-      label: `결과 (${claudeBatchJobCount})`,
+      label: claudeBatchJobCount,
       onClick: handleOpenClaudeBatchResults,
-      title: 'Claude 배치 결과 확인',
+      title: `Claude 배치 결과 (${claudeBatchJobCount})`,
+      disabled: recordActionBusy,
     }] : []),
-    ...(showEditableRecords ? [{
+    ...(showEditableRecords || isDirty ? [{
       kind: 'save' as const, key: 'save',
-      label: saving ? '저장 중...' : '저장',
+      loading: saving,
       onClick: handleSaveAll,
-      disabled: saving,
+      disabled: recordActionBusy,
       title: '저장',
       ariaLabel: '저장',
     }] : []),
     ...(showEditableRecords ? [{
       kind: 'delete' as const, key: 'delete',
       onClick: handleDeleteContent,
-      disabled: deleting || saving || batchGenerating,
+      disabled: deleting || recordActionBusy || batchGenerating,
       loading: deleting,
       title: '선택한 행의 내용 삭제',
       ariaLabel: '선택한 행의 내용 삭제',
@@ -237,6 +247,8 @@ export function useRecordsHeader({
     {
       kind: 'backup' as const, key: 'export-full',
       onClick: handleExportFullRecords,
+      loading: activeRecordAction === 'backup',
+      disabled: recordActionBusy,
       title: '백업',
       ariaLabel: '채점 기록 백업',
     },

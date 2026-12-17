@@ -1,8 +1,8 @@
 import { BrowserRouter, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom';
 import {
-  Settings, ClipboardList, ListChecks, Loader2, LogOut, Menu, CalendarDays
+  Settings, ClipboardList, ListChecks, Loader2, LogOut, CalendarDays
 } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import SettingsPage from './pages/SettingsPage';
 import DomainPage from './pages/DomainPage';
 import RecordsPage from './pages/RecordsPage';
@@ -10,6 +10,8 @@ import ActivityPage from './pages/ActivityPage';
 import { AiGlobalOverlay } from './components/common/AiGlobalOverlay';
 import { LessonJournalLinkDialogHost } from './components/common/LessonJournalLink';
 import { useRecordsUnsavedStore } from './stores/recordsUnsavedStore';
+import { Tooltip } from './components/common/Tooltip';
+import { AppSidebarContext, AppSidebarToggle } from './components/common/AppSidebarToggle';
 
 const ArtifactStandalonePage = lazy(() =>
   import('./components/ArtifactViewer').then((module) => ({ default: module.ArtifactStandalonePage }))
@@ -30,8 +32,7 @@ function LastLocationSaver() {
   return null;
 }
 
-function Sidebar() {
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === '1');
+function Sidebar({ collapsed }: { collapsed: boolean }) {
   const hasUnsavedRecords = useRecordsUnsavedStore(state => state.hasUnsavedChanges);
   const location = useLocation();
 
@@ -45,74 +46,71 @@ function Sidebar() {
     { to: '/settings', label: '환경 설정', icon: Settings },
   ];
 
-  const toggleCollapsed = () => {
-    const next = !collapsed;
-    setCollapsed(next);
-    localStorage.setItem('sidebarCollapsed', next ? '1' : '0');
-  };
-
   return (
-    <aside className={`${collapsed ? 'w-16' : 'w-52'} h-screen overflow-y-auto bg-gray-900 text-gray-100 flex flex-col transition-[width] duration-200 shrink-0`}>
-      <div className={`border-b border-gray-700 ${collapsed ? 'px-2 py-3' : 'px-3 py-4'}`}>
-        <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2'}`}>
-          <button
-            type="button"
-            className="inline-flex h-9 w-9 items-center justify-center rounded text-gray-300 hover:bg-gray-800 hover:text-white"
-            onClick={toggleCollapsed}
-            title={collapsed ? '메뉴 펼치기' : '메뉴 접기'}
-          >
-            <Menu size={18} />
-          </button>
-          {!collapsed && (
-            <div className="min-w-0">
-              <h1 className="text-base font-bold leading-tight">평가 관리</h1>
-            </div>
-          )}
-        </div>
+    <aside data-collapsed={collapsed} className="app-menu flex h-screen shrink-0 flex-col border-r border-[#dedad8] bg-[#eeebea] text-gray-700">
+      <div className="workspace-top-row app-menu-titlebar flex shrink-0 items-center border-b border-transparent">
+        <AppSidebarToggle inMenu />
       </div>
-      <nav className="flex-1 py-3">
+      <nav id="app-navigation" aria-label="주 메뉴" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-2">
         {links.map(({ to, label, icon: Icon }) => (
-          <NavLink
-            key={to}
-            to={to}
-            title={collapsed ? label : undefined}
-            onClick={(event) => {
-              if (hasUnsavedRecords && location.pathname !== to && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) {
-                event.preventDefault();
+          <Tooltip key={to} content={collapsed ? label : undefined} className="app-menu-link-tooltip w-full">
+            <NavLink
+              to={to}
+              aria-label={label}
+              onClick={(event) => {
+                if (hasUnsavedRecords && location.pathname !== to && !confirm('저장되지 않은 변경 사항이 있습니다. 이동하시겠습니까?')) {
+                  event.preventDefault();
+                }
+              }}
+              className={({ isActive }) =>
+                `flex w-full items-center rounded-md ${collapsed ? 'justify-center px-2' : 'gap-2.5 px-3'} py-2.5 text-sm transition-colors ${isActive
+                  ? 'bg-[#dcd8d9] font-medium text-gray-950'
+                  : 'text-gray-700 hover:bg-black/5'
+                }`
               }
-            }}
-            className={({ isActive }) =>
-              `flex items-center ${collapsed ? 'justify-center px-2' : 'gap-2.5 px-4'} py-2.5 text-sm transition-colors ${isActive
-                ? 'bg-blue-600 text-white'
-                : 'text-gray-300 hover:bg-gray-800 hover:text-white'
-              }`
-            }
-          >
-            <Icon size={16} />
-            {!collapsed && label}
-          </NavLink>
+            >
+              <Icon className="shrink-0" size={16} />
+              {!collapsed && <span className="truncate">{label}</span>}
+            </NavLink>
+          </Tooltip>
         ))}
       </nav>
-      <div className="border-t border-gray-800 py-3">
-        <button
-          type="button"
-          title={collapsed ? '종료' : undefined}
-          onClick={() => {
-            if (hasUnsavedRecords && !confirm('저장되지 않은 변경 사항이 있습니다. 종료하시겠습니까?')) return;
-            (window as any).__allowNextUnload = true;
-            window.location.href = 'app://launcher';
-          }}
-          className={`flex w-full items-center ${collapsed ? 'justify-center px-2' : 'gap-2.5 px-4'} py-2.5 text-sm text-red-300 transition-colors hover:bg-red-950 hover:text-red-100`}
-        >
-          <LogOut size={16} />
-          {!collapsed && '종료'}
-        </button>
+      <div className="sidebar-footer border-[#dedad8]">
+        <Tooltip content="종료" placement="above" className="app-menu-link-tooltip w-full">
+          <button
+            type="button"
+            aria-label="종료"
+            onClick={() => {
+              if (hasUnsavedRecords && !confirm('저장되지 않은 변경 사항이 있습니다. 종료하시겠습니까?')) return;
+              (window as any).__allowNextUnload = true;
+              window.location.href = 'app://launcher';
+            }}
+            className={`sidebar-footer-button ${collapsed ? 'justify-center px-2' : 'gap-2.5 px-3'}`}
+          >
+            <LogOut size={16} />
+            {!collapsed && '종료'}
+          </button>
+        </Tooltip>
       </div>
     </aside>
   );
 }
 
 export default function App() {
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === '1');
+  const focusSidebarToggle = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusSidebarToggle.current) return;
+    focusSidebarToggle.current = false;
+    document.querySelector<HTMLButtonElement>('.app-menu-toggle button')?.focus({ preventScroll: true });
+  }, [collapsed]);
+
+  const toggleSidebar = (restoreFocus: boolean) => {
+    focusSidebarToggle.current = restoreFocus;
+    setCollapsed(!collapsed);
+    localStorage.setItem('sidebarCollapsed', collapsed ? '0' : '1');
+  };
+
   return (
     <BrowserRouter>
       <div className="flex h-screen overflow-hidden">
@@ -128,25 +126,27 @@ export default function App() {
             </Suspense>
           } />
           <Route path="*" element={
-            <>
-              <LastLocationSaver />
-              <Sidebar />
-              <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <AiGlobalOverlay />
-                <LessonJournalLinkDialogHost />
-                <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-                  <Routes>
-                    <Route path="/" element={<Navigate to={localStorage.getItem('lastPath') || '/domains'} replace />} />
-                    <Route path="/settings" element={<SettingsPage />} />
-                    <Route path="/criteria" element={<Navigate to="/domains" replace />} />
-                    <Route path="/domains" element={<DomainPage />} />
-                    <Route path="/lesson-plans" element={<Navigate to="/domains" replace />} />
-                    <Route path="/activity" element={<ActivityPage />} />
-                    <Route path="/records" element={<RecordsPage />} />
-                  </Routes>
-                </div>
-              </main>
-            </>
+            <AppSidebarContext.Provider value={{ collapsed, toggle: toggleSidebar }}>
+              <div className="window-layout flex min-w-0 flex-1" data-platform={window.assessmentDesktop?.platform}>
+                <LastLocationSaver />
+                <Sidebar collapsed={collapsed} />
+                <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  <AiGlobalOverlay />
+                  <LessonJournalLinkDialogHost />
+                  <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+                    <Routes>
+                      <Route path="/" element={<Navigate to={localStorage.getItem('lastPath') || '/domains'} replace />} />
+                      <Route path="/settings" element={<SettingsPage />} />
+                      <Route path="/criteria" element={<Navigate to="/domains" replace />} />
+                      <Route path="/domains" element={<DomainPage />} />
+                      <Route path="/lesson-plans" element={<Navigate to="/domains" replace />} />
+                      <Route path="/activity" element={<ActivityPage />} />
+                      <Route path="/records" element={<RecordsPage />} />
+                    </Routes>
+                  </div>
+                </main>
+              </div>
+            </AppSidebarContext.Provider>
           } />
         </Routes>
       </div>
