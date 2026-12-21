@@ -26,6 +26,10 @@ import { PageTreeToggle } from '../../components/common/PageTreeSidebarTitle';
 import { ScoringReasonPopover } from './ScoringReasonPopover';
 import { achievementLevel, calculateGradeTotal, calculateRelativeGrades, GradeCohort, isFiveGradeCohort } from './gradeAnalysis';
 import { RankGradeValue } from './RankGradeValue';
+import { RecordsFindDialog } from './RecordsFindDialog';
+import { ContentHistoryCell } from './ContentHistoryCell';
+import { findTargetClass, useRecordsFindTarget } from './useRecordsFindTarget';
+import { recordsFindFieldKey, recordsStudentNumber, type RecordsFindField, type RecordsFindTarget } from './recordsFind';
 
 const ArtifactViewer = lazy(() => import('../../components/ArtifactViewer'));
 
@@ -187,7 +191,9 @@ export function useRecordsPage() {
   const [showComments, setShowComments] = useState(true);
   const [showComprehensive, setShowComprehensive] = useState(true);
   const [domainFilter, setDomainFilter] = useState<string>('all');
+  const [showFind, setShowFind] = useState(false);
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<number>>(new Set());
+  const tableScrollRef = useRef<HTMLDivElement>(null);
   const [deleting, setDeleting] = useState(false);
   const [showClaudeBatchDialog, setShowClaudeBatchDialog] = useState(false);
   const [bulkZipResult, setBulkZipResult] = useState<BulkZipUploadResult | null>(null);
@@ -1269,6 +1275,22 @@ export function useRecordsPage() {
 
   // ── Frozen column widths & sticky left offsets ─────────────────────────────
   const frozenLayout = recordsFrozenLayout(colWidths);
+  const setFindTarget = useRecordsFindTarget(tableRef, tableScrollRef, frozenLayout.total);
+  useEffect(() => {
+    setShowFind(false);
+  }, [selectedClass?.id]);
+
+  const revealFindTarget = (target: RecordsFindTarget) => {
+    setShowFind(false);
+    const field = target.field;
+    if (field?.type === 'record') {
+      setShowComments(true);
+      if (domainFilter !== 'all' && domainFilter !== field.domain) setDomainFilter('all');
+    }
+    if (field?.type === 'activity' || field?.type === 'comprehensive') setShowComprehensive(true);
+    setFindTarget(target);
+  };
+
   const cw = frozenLayout.width;
   const compWidth = colWidths['_comp'] ?? 320;
   const activityWidth = colWidths['_activity'] ?? 280;
@@ -1341,6 +1363,20 @@ export function useRecordsPage() {
   const hasScoring = ({ name }: { name: string }) => hasScoringCriteria(evalItemsMap[name]);
   const hasComments = ({ name }: { name: string }) => (commentsItemsMap[name] || []).length > 0;
   const commentDomains = [...fixedDomains, ...customDomains];
+  const findDomains = showFind ? [...new Set(commentDomains.map(domain => domain.name))]
+    .filter(domain => commentsItemsMap[domain]?.length) : [];
+  const findFields: RecordsFindField[] = showFind ? [
+    ...findDomains.flatMap(domain => commentsItemsMap[domain].map(item => ({
+      key: recordsFindFieldKey(domain, item.key),
+      type: 'record' as const,
+      domain,
+      label: `${domain} · ${item.title}`,
+      read: (id: number) => contents[`${id}_comments_${domain}`]?.[item.key],
+    }))),
+    { key: '_activity', type: 'activity', label: '활동', read: id => activitySummaries[id] },
+    { key: '_comp', type: 'comprehensive', label: '세특', read: id => contents[`${id}_comments_${SUBJECT_COMPREHENSIVE_DOMAIN}`]?.text },
+    { key: '_comp_spell', type: 'comprehensive', label: '세특 · 맞춤법 검사 결과', read: id => contents[`${id}_spellcheck_${SUBJECT_COMPREHENSIVE_DOMAIN}`]?.text },
+  ] : [];
   const canShowScoring = writtenExams.length > 0 || fixedDomains.some(hasScoring);
   const canShowComments = commentDomains.some(hasComments);
   const canGenerateInFilter = showComprehensive
@@ -1502,7 +1538,10 @@ export function useRecordsPage() {
       },
     header: loadingClass ? null : {
         leading: recordsHeader.leading,
-        actions: recordsHeader.actions,
+        actions: [
+          { kind: 'find' as const, key: 'find', onClick: () => setShowFind(true), disabled: !selectedClass },
+          ...recordsHeader.actions,
+        ],
         hideTitle: true,
       },
     contentProps: {
@@ -1520,6 +1559,8 @@ export function useRecordsPage() {
         </div>
       ) : selectedClass && (
           <>
+          <RecordsFindDialog key={selectedClass.id} open={showFind} students={students} fields={findFields} domains={findDomains}
+            onFind={revealFindTarget} onClose={() => setShowFind(false)}/>
           {showClaudeBatchDialog && (
             <ClaudeBatchResultsDialog
               subtitle={`${selectedClass.year}학년도 ${selectedClass.semester}학기 ${selectedClass.grade}학년 ${selectedClass.subject} ${selectedClass.room}`}
@@ -1561,7 +1602,7 @@ export function useRecordsPage() {
             />
           )}
           {/* 테이블 뷰 */}
-          <div className="records-table-scroll-container flex-1 overflow-auto scrollbar-stable bg-white pb-32">
+          <div ref={tableScrollRef} className="records-table-scroll-container flex-1 overflow-auto scrollbar-stable bg-white pb-32">
             {students.length === 0 ? (
               <div className="py-20 text-center text-gray-400">학생 명단이 없습니다.</div>
             ) : (
@@ -1667,6 +1708,8 @@ export function useRecordsPage() {
                   {students.map((s, rowIdx) => {
                     const compCommentsData = contents[`${s.id}_comments_${SUBJECT_COMPREHENSIVE_DOMAIN}`] || {};
                     const compCommentsText = compCommentsData.text || '';
+                    const compCommentsLocked = !!selectedClass
+                      && isAiCellLocked(selectedClass.id, s.id, 'comments', SUBJECT_COMPREHENSIVE_DOMAIN);
                     const compLlmError = llmErrorTooltip(undefined, compCommentsData);
                     const compCommentsBytes = countTextBytes(compCommentsText);
                     const isCompCommentsOver = compCommentsBytes > 1500;
@@ -1679,14 +1722,13 @@ export function useRecordsPage() {
                     const spellcheckDiff = spellcheckDiffs[s.id]
                       || buildSpellcheckDiff(compCommentsText, spellcheckText);
                     const showSpellcheckHighlight = focusedSpellcheckId !== s.id && !!spellcheckText;
-                    const classNum = Math.floor((s.student_num % 10000) / 100);
-                    const stuNum = s.student_num % 100;
+                    const { room: classNum, number: stuNum } = recordsStudentNumber(s);
                     const savedRowHeight = rowHeights[s.id];
                     const rowTableHeight = savedRowHeight === undefined ? undefined : savedRowHeight + RECORD_ROW_CELL_PADDING;
                     const rowTextareaHeight = Math.max(RECORD_TEXTAREA_MIN_HEIGHT, savedRowHeight ?? 0);
 
                     return (
-                      <tr key={s.id} className="records-table-row" style={{ height: rowTableHeight }}>
+                      <tr key={s.id} data-find-student={s.id} tabIndex={-1} className={`records-table-row ${findTargetClass}`} style={{ height: rowTableHeight }}>
                         <RecordsFrozenStudentCells layout={frozenLayout} rowKey={s.id} classNum={classNum} studentNum={stuNum} name={s.name} selected={selectedStudentIds.has(s.id)} onToggle={() => toggleStudentSelection(s.id)} renderResizeHandles={renderCellResizeHandles}/>
 
                         {/* Domain cells */}
@@ -1739,11 +1781,12 @@ export function useRecordsPage() {
                                   >
                                     {showReasonEditor => {
                                       const enterScore = (value: string) => {
+                                        if (locked || editingLocked) return;
                                         updateScoringScore(s.id, d.name, c.id, value);
                                         showReasonEditor();
                                       };
                                       return (
-                                        <input type="text" className={`input w-full text-sm text-center disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`}
+                                        <input type="text" className={`input w-full text-sm text-center read-only:bg-blue-50 read-only:text-gray-500 read-only:cursor-not-allowed ${dirtyControlClass(dirty)}`}
                                           value={score}
                                           onChange={event => enterScore(event.currentTarget.value)}
                                           onInput={event => {
@@ -1757,7 +1800,8 @@ export function useRecordsPage() {
                                               enterScore(value);
                                             }
                                           }}
-                                          disabled={locked || editingLocked}
+                                          readOnly={locked || editingLocked}
+                                          tabIndex={locked || editingLocked ? -1 : undefined}
                                           aria-keyshortcuts="F2 Shift+F2"
                                           data-row={rowIdx} data-col={c.fi}
                                           onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}
@@ -1803,19 +1847,22 @@ export function useRecordsPage() {
                               const contentKey = `${s.id}_comments_${d.name}`;
                               const dirty = isContentFieldDirty(contentKey, c.recordKey!);
                               return (
-                                <td key={`${d.name}_${c.id}`} className="group relative border-r align-top p-1"
+                                <ContentHistoryCell key={`${d.name}_${c.id}`} data-find-field={recordsFindFieldKey(d.name, c.recordKey!)}
+                                  history={{ classId: selectedClass.id, studentId: s.id, kind: 'comments', scope: d.name, field: c.recordKey!, label: `${s.name} · ${d.name} · ${c.label}` }}
+                                  tabIndex={-1} className={`group relative border-r align-top p-1 ${findTargetClass}`}
                                   style={{ width: w, minWidth: w }}>
                                   {renderLlmErrorTooltip(domainLlmError)}
-                                  <StableTextarea className={`textarea w-full text-sm disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(dirty)}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
+                                  <StableTextarea className={`textarea w-full text-sm read-only:bg-blue-50 read-only:text-gray-500 read-only:cursor-not-allowed ${dirtyControlClass(dirty)}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
                                     value={itemValue}
                                     onChange={ev => updateContent(s.id, 'comments', c.recordKey!, ev.target.value, d.name)}
-                                    disabled={locked || editingLocked}
+                                    readOnly={locked || editingLocked}
+                                    tabIndex={locked || editingLocked ? -1 : undefined}
                                     data-row={rowIdx} data-col={c.fi}
                                     onKeyDown={e => handleKeyNav(e, rowIdx, c.fi)}
                                     title={locked ? 'AI 기록 생성 진행 중이라 수정할 수 없습니다.' : undefined}
                                   />
                                   {renderCellResizeHandles(s.id, wk, defW)}
-                                </td>
+                                </ContentHistoryCell>
                               );
                             }
                             return null;
@@ -1873,27 +1920,32 @@ export function useRecordsPage() {
                         {/* Comp comments */}
                         {showComprehensive && (
                           <>
-                            <td className="group relative align-top p-1 border-r bg-amber-50/20 text-sm text-gray-700"
+                            <ContentHistoryCell data-find-field="_activity" tabIndex={-1}
+                              history={{ classId: selectedClass.id, studentId: s.id, kind: 'activity-comprehensive', scope: '', field: 'text', label: `${s.name} · 활동 종합` }}
+                              className={`group relative align-top p-1 border-r bg-amber-50/20 text-sm text-gray-700 ${findTargetClass}`}
                               style={{ width: activityWidth, minWidth: activityWidth }}>
                               <div className="absolute inset-1 overflow-auto whitespace-pre-wrap rounded p-1">
                                 {activitySummaries[s.id] || ''}
                               </div>
                               {renderCellResizeHandles(s.id, '_activity', 280)}
-                            </td>
-                            <td className="group relative align-top p-1 border-r"
+                            </ContentHistoryCell>
+                            <ContentHistoryCell data-find-field="_comp" tabIndex={-1}
+                              history={{ classId: selectedClass.id, studentId: s.id, kind: 'comments', scope: SUBJECT_COMPREHENSIVE_DOMAIN, field: 'text', label: `${s.name} · 세특` }}
+                              className={`group relative align-top p-1 border-r ${findTargetClass}`}
                               style={{ width: compWidth, minWidth: compWidth }}>
                               {renderLlmErrorTooltip(compLlmError)}
-                              <StableTextarea className={`textarea w-full text-sm bg-blue-50/20 border-blue-100 disabled:bg-blue-50 disabled:text-gray-500 disabled:cursor-not-allowed ${dirtyControlClass(isContentFieldDirty(`${s.id}_comments_${SUBJECT_COMPREHENSIVE_DOMAIN}`, 'text'))}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
+                              <StableTextarea className={`textarea w-full text-sm bg-blue-50/20 border-blue-100 read-only:bg-blue-50 read-only:text-gray-500 read-only:cursor-not-allowed ${dirtyControlClass(isContentFieldDirty(`${s.id}_comments_${SUBJECT_COMPREHENSIVE_DOMAIN}`, 'text'))}`} style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
                                 value={compCommentsText}
                                 onChange={ev => updateContent(s.id, 'comments', 'text', ev.target.value, SUBJECT_COMPREHENSIVE_DOMAIN)}
-                                disabled={editingLocked || (!!selectedClass && isAiCellLocked(selectedClass.id, s.id, 'comments', SUBJECT_COMPREHENSIVE_DOMAIN))}
+                                readOnly={editingLocked || compCommentsLocked}
+                                tabIndex={editingLocked || compCommentsLocked ? -1 : undefined}
                                 data-row={rowIdx} data-col={tableLayout.compCommentsColIdx}
                                 onKeyDown={e => handleKeyNav(e, rowIdx, tableLayout.compCommentsColIdx)}
                                 onBlur={() => refreshSpellcheckDiff(s.id, compCommentsText, spellcheckText)}
-                                title={selectedClass && isAiCellLocked(selectedClass.id, s.id, 'comments', SUBJECT_COMPREHENSIVE_DOMAIN) ? 'AI 세특 생성 진행 중이라 수정할 수 없습니다.' : undefined}
+                                title={compCommentsLocked ? 'AI 세특 생성 진행 중이라 수정할 수 없습니다.' : undefined}
                               />
                               {renderCellResizeHandles(s.id, '_comp', 320)}
-                            </td>
+                            </ContentHistoryCell>
                             <td className="group relative align-top p-1 border-r text-center"
                               style={{ width: compCountWidth, minWidth: compCountWidth }}>
                               {renderLlmErrorTooltip(compLlmError)}
@@ -1912,7 +1964,9 @@ export function useRecordsPage() {
                               </button>
                               {renderCellResizeHandles(s.id, '_comp_count', 74)}
                             </td>
-                            <td className="group relative align-top p-1"
+                            <ContentHistoryCell data-find-field="_comp_spell" tabIndex={-1}
+                              history={{ classId: selectedClass.id, studentId: s.id, kind: 'spellcheck', scope: SUBJECT_COMPREHENSIVE_DOMAIN, field: 'text', label: `${s.name} · 맞춤법 검사 결과` }}
+                              className={`group relative align-top p-1 ${findTargetClass}`}
                               style={{ width: compSpellWidth, minWidth: compSpellWidth }}>
                               {renderLlmErrorTooltip(compLlmError)}
                               <div className={`relative rounded-md ${spellcheckLocked ? 'bg-blue-50' : 'bg-blue-50/20'}`}>
@@ -1936,7 +1990,7 @@ export function useRecordsPage() {
                                   </div>
                                 )}
                                 <StableTextarea
-                                  className={`textarea relative z-[1] w-full border-blue-100 bg-transparent text-sm leading-normal disabled:cursor-not-allowed ${dirtyControlClass(isContentFieldDirty(spellcheckKey, 'text'))} ${
+                                  className={`textarea relative z-[1] w-full border-blue-100 bg-transparent text-sm leading-normal read-only:cursor-not-allowed ${dirtyControlClass(isContentFieldDirty(spellcheckKey, 'text'))} ${
                                     showSpellcheckHighlight ? 'text-transparent caret-gray-900' : 'text-gray-800'
                                   }`}
                                   style={{ minHeight: RECORD_TEXTAREA_MIN_HEIGHT, height: rowTextareaHeight }}
@@ -1959,7 +2013,8 @@ export function useRecordsPage() {
                                     highlight.scrollTop = event.currentTarget.scrollTop;
                                     highlight.scrollLeft = event.currentTarget.scrollLeft;
                                   }}
-                                  disabled={spellcheckLocked || editingLocked}
+                                  readOnly={spellcheckLocked || editingLocked}
+                                  tabIndex={spellcheckLocked || editingLocked ? -1 : undefined}
                                   data-row={rowIdx}
                                   data-col={tableLayout.compCommentsColIdx + 1}
                                   onKeyDown={event => handleKeyNav(event, rowIdx, tableLayout.compCommentsColIdx + 1)}
@@ -1967,7 +2022,7 @@ export function useRecordsPage() {
                                 />
                               </div>
                               {renderCellResizeHandles(s.id, '_comp_spell', 320)}
-                            </td>
+                            </ContentHistoryCell>
                           </>
                         )}
                       </tr>

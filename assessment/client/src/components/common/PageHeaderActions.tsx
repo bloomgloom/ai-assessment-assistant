@@ -1,13 +1,15 @@
 import { ChangeEvent, ReactNode, RefObject, useRef, useState } from 'react';
-import { Download, ListChecks, Loader2, MoreHorizontal, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
+import { Download, ListChecks, Loader2, MoreHorizontal, RefreshCw, Save, Search, Trash2, Upload } from 'lucide-react';
 import { acceptToFilters, filesToInputChangeEvent, hasDesktopFileDialogs, openFiles } from '../../lib/desktopFiles';
 import { evaluationBackupFolder } from '../../lib/evaluationBackupFolder';
 import { Tooltip } from './Tooltip';
 import { HeaderActionMenu } from './HeaderViewControls';
+import { pageShortcutKeys } from '../../hooks/usePageShortcuts';
 
 const actionPresentation = {
   upload: { icon: Upload, title: '업로드' },
   refresh: { icon: RefreshCw, title: '새로고침' },
+  find: { icon: Search, title: '찾기' },
   execute: { icon: null, title: undefined },
   result: { icon: ListChecks, title: '결과' },
   save: { icon: Save, title: '저장' },
@@ -143,8 +145,10 @@ function BackupRestoreMenu({ action, closeParent }: { action: PageHeaderFileActi
 export function renderPageHeaderActions(actions: PageHeaderAction[]) {
   const useDesktopDialogs = hasDesktopFileDialogs();
   const sorted = [...actions].sort((a, b) => actionOrder.indexOf(a.kind) - actionOrder.indexOf(b.kind));
-  const backupActions = sorted.filter(action => action.kind === 'backup' || action.kind === 'restore');
-  const otherActions = sorted.filter(action => action.kind !== 'backup' && action.kind !== 'restore');
+  const inMoreMenu = (action: PageHeaderAction) =>
+    action.kind === 'find' || action.kind === 'backup' || action.kind === 'restore';
+  const moreActions = sorted.filter(inMoreMenu);
+  const otherActions = sorted.filter(action => !inMoreMenu(action));
 
   const renderAction = (action: PageHeaderAction, closeMenu?: () => void) => {
     if (action.type === 'custom') {
@@ -194,6 +198,7 @@ export function renderPageHeaderActions(actions: PageHeaderAction[]) {
     return withTooltip(
       <button key={action.key} type="button" className={className} data-action-kind={action.kind}
         role={closeMenu ? 'menuitem' : undefined} disabled={disabled} aria-label={ariaLabel}
+        aria-keyshortcuts={action.kind === 'find' || action.kind === 'save' || action.kind === 'refresh' ? pageShortcutKeys[action.kind] : undefined}
         onClick={() => { closeMenu?.(); action.onClick(); }}>
         {content}
       </button>
@@ -202,9 +207,9 @@ export function renderPageHeaderActions(actions: PageHeaderAction[]) {
 
   return {
     controls: otherActions.map(action => renderAction(action)),
-    trailingControl: backupActions.length > 0 ? (
-      <HeaderActionMenu label="백업 및 복원" icon={<MoreHorizontal size={19} aria-hidden="true" />}>
-        {close => backupActions.map(action => renderAction(action, close))}
+    trailingControl: moreActions.length > 0 ? (
+      <HeaderActionMenu label={moreActions.some(action => action.kind === 'find') ? '더 보기' : '백업 및 복원'} icon={<MoreHorizontal size={19} aria-hidden="true" />}>
+        {close => moreActions.map(action => renderAction(action, close))}
       </HeaderActionMenu>
     ) : undefined,
   };

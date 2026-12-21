@@ -8,6 +8,7 @@ export interface LLMSettings {
   apiKey: string;
   apiKeys: Record<string, string>;
   model: string;
+  anthropicAdaptiveThinkingByModel?: Record<string, boolean>;
   baseUrl: string;
   maxConcurrency: number;
   temperatureEnabled: boolean;
@@ -38,6 +39,19 @@ export interface LLMSettings {
 }
 
 const LLM_PROVIDERS = ['gemini', 'openai', 'anthropic', 'ollama', 'openai-compatible'] as const;
+
+export function readAdaptiveThinkingByModel(value: unknown): Record<string, boolean> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(([, supported]) => typeof supported === 'boolean'));
+}
+
+function parseStoredAdaptiveThinking(value?: string): Record<string, boolean> {
+  try {
+    return readAdaptiveThinkingByModel(JSON.parse(value || '{}'));
+  } catch {
+    return {};
+  }
+}
 
 export interface AiTemperatures {
   domainManagement: number;
@@ -275,6 +289,7 @@ export async function getLLMSettings(): Promise<LLMSettings> {
     apiKey: apiKeys[provider] || '',
     apiKeys,
     model,
+    anthropicAdaptiveThinkingByModel: parseStoredAdaptiveThinking(map.llm_anthropic_adaptive_thinking_by_model),
     baseUrl,
     maxConcurrency: activeMaxConcurrency,
     temperatureEnabled: activeProviderSettings.temperatureEnabled === true,
@@ -308,17 +323,28 @@ export async function fetchOpenAIModels(apiKey: string, baseUrl = 'https://api.o
   return fetchOpenAICompatibleModels(baseUrl, apiKey);
 }
 
-export async function fetchAnthropicModels(apiKey: string): Promise<string[]> {
+export async function fetchAnthropicModels(apiKey: string) {
   const res = await fetch('https://api.anthropic.com/v1/models', {
     headers: {
       'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
+      'anthropic-version': '2026-10-21',
     },
     signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) throw new Error(`Claude 모델 목록 조회 실패 (${res.status}): ${await res.text()}`);
-  const data = (await res.json()) as { data?: { id?: string; created_at?: string }[] };
-  return filterAnthropicModelsByReleaseDate(data.data || []);
+  const data = (await res.json()) as { data?: {
+    id?: string;
+    created_at?: string;
+    capabilities?: { thinking?: { types?: { adaptive?: { supported?: boolean } } } };
+  }[] };
+  const entries = data.data || [];
+  const models = filterAnthropicModelsByReleaseDate(entries);
+  const listedModels = new Set(models);
+  const adaptiveThinkingByModel = readAdaptiveThinkingByModel(Object.fromEntries(
+    entries.filter(entry => entry.id && listedModels.has(entry.id))
+      .map(entry => [entry.id, entry.capabilities?.thinking?.types?.adaptive?.supported])
+  ));
+  return { models, adaptiveThinkingByModel };
 }
 
 export function filterAnthropicModelsByReleaseDate(models: { id?: string; created_at?: string }[]): string[] {
@@ -707,6 +733,7 @@ export function buildAnthropicMessageParams(
 ): Record<string, unknown> {
   const taskOptions = outputOptionsForTask(cfg, anthropicTask);
   const model = taskOptions.model || cfg.model;
+  const adaptiveThinking = cfg.anthropicAdaptiveThinkingByModel?.[model] === true;
   const requestTemperature = cfg.temperatureEnabled && supportsTemperature(cfg.provider, model)
     ? clampTemperatureForProvider(cfg.provider, temperature)
     : undefined;
@@ -720,6 +747,7 @@ export function buildAnthropicMessageParams(
   return {
     model,
     max_tokens: sanitizeAnthropicMaxTokens(maxTokens),
+    ...(adaptiveThinking ? { thinking: { type: 'adaptive', display: 'summarized' } } : {}),
     ...(requestTemperature !== undefined ? { temperature: requestTemperature } : {}),
     ...(Object.keys(outputConfig).length ? { output_config: outputConfig } : {}),
     ...(system ? { system } : {}),

@@ -1,7 +1,8 @@
 import { Children, type ReactNode } from 'react';
-import { renderPageHeaderActions, type PageHeaderAction } from './PageHeaderActions';
+import { renderPageHeaderActions, type PageHeaderAction, type PageHeaderButtonAction } from './PageHeaderActions';
 import { ToolbarOverflow } from './ToolbarOverflow';
 import { AppSidebarToggle } from './AppSidebarToggle';
+import { usePageShortcuts } from '../../hooks/usePageShortcuts';
 
 export interface PageHeaderProps {
   eyebrow?: ReactNode;
@@ -15,6 +16,13 @@ export interface PageHeaderProps {
 export function PageHeader({ eyebrow, leading, title, actions = [], hideTitle, showAppMenuToggle }: PageHeaderProps) {
   const heading = hideTitle ? undefined : title;
   const leadingItems = Children.toArray(leading);
+  const buttonActions = actions.filter((action): action is PageHeaderButtonAction =>
+    action.type === undefined || action.type === 'button');
+  usePageShortcuts({
+    find: buttonActions.find(action => action.kind === 'find'),
+    save: buttonActions.find(action => action.kind === 'save'),
+    refresh: buttonActions.find(action => action.kind === 'refresh'),
+  });
   const { controls, trailingControl } = renderPageHeaderActions(actions);
   return (
     <ToolbarOverflow

@@ -12,6 +12,7 @@ import { LessonJournalLinkDialogHost } from './components/common/LessonJournalLi
 import { useRecordsUnsavedStore } from './stores/recordsUnsavedStore';
 import { Tooltip } from './components/common/Tooltip';
 import { AppSidebarContext, AppSidebarToggle } from './components/common/AppSidebarToggle';
+import { pageShortcutKind } from './hooks/usePageShortcuts';
 
 const ArtifactStandalonePage = lazy(() =>
   import('./components/ArtifactViewer').then((module) => ({ default: module.ArtifactStandalonePage }))
@@ -97,6 +98,16 @@ function Sidebar({ collapsed }: { collapsed: boolean }) {
 }
 
 export default function App() {
+  useEffect(() => {
+    const preventBrowserShortcut = (event: KeyboardEvent) => {
+      if (!SAVEABLE_PATHS.includes(window.location.pathname)) return;
+      const kind = pageShortcutKind(event);
+      if (kind === 'save' || kind === 'refresh') event.preventDefault();
+    };
+    window.addEventListener('keydown', preventBrowserShortcut);
+    return () => window.removeEventListener('keydown', preventBrowserShortcut);
+  }, []);
+
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === '1');
   const focusSidebarToggle = useRef(false);
   useLayoutEffect(() => {

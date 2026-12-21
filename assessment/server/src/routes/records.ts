@@ -191,6 +191,27 @@ router.get('/classes/:classId/score-history', async (req: Request, res: Response
   res.json(rows);
 });
 
+router.get('/classes/:classId/students/:studentId/content-history', async (req: Request, res: Response) => {
+  const { kind, scope, field } = req.query;
+  const kinds = ['comments', 'spellcheck', 'activity', 'observation', 'reflection', 'activity-comprehensive'];
+  if (typeof kind !== 'string' || !kinds.includes(kind) || typeof scope !== 'string'
+    || typeof field !== 'string' || !field || field.startsWith('__')) {
+    return res.status(400).json({ error: '이력을 조회할 항목을 확인해 주세요.' });
+  }
+  const rows = await queryAll(
+    `WITH changes AS (
+       SELECT h.id, h.created_at,
+         (SELECT CAST(value AS TEXT) FROM json_each(h.previous_content) WHERE key=?) AS previous_text,
+         (SELECT CAST(value AS TEXT) FROM json_each(h.next_content) WHERE key=?) AS next_text
+       FROM content_history h JOIN class_students cs ON cs.id=h.student_id
+       WHERE cs.class_id=? AND h.student_id=? AND h.kind=? AND h.scope=?
+     )
+     SELECT * FROM changes WHERE previous_text IS NOT next_text ORDER BY id DESC`,
+    [field, field, req.params.classId, req.params.studentId, kind, scope]
+  );
+  res.json(rows);
+});
+
 router.get('/classes/:classId/written-exams', async (req: Request, res: Response) => {
   const classId = Number(req.params.classId);
   const cls = await queryOne<{ year: number; semester: number; grade: number; subject: string }>(

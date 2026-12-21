@@ -5,7 +5,7 @@ import os from 'os';
 import crypto from 'crypto';
 import AdmZip from 'adm-zip';
 import multer from 'multer';
-import { execute, closeDb, initDb } from '../services/db';
+import { execute, closeDb, initDb, getClient } from '../services/db';
 import { assignmentExecute, assignmentQueryOne } from '../services/assignmentDb';
 import { getStorageSettings, STORAGE_ROOT, UPLOADS_DIR, ensureDir } from '../services/storage';
 import {
@@ -16,6 +16,7 @@ import {
   fetchOllamaModels,
   fetchOpenAICompatibleModels,
   fetchOpenAIModels,
+  readAdaptiveThinkingByModel,
 } from '../services/llm';
 import type { AnthropicEffort, AnthropicOutputOptions, AnthropicOutputTask } from '../services/llm';
 import { deleteAllAssignmentConfigs } from './assignmentConfigs';
@@ -169,6 +170,7 @@ router.put('/', async (req: Request, res: Response) => {
     outputThinkingLevel,
     outputReasoningEffort,
     anthropicOutputOptions,
+    anthropicAdaptiveThinkingByModel,
     loggingEnabled,
     artifactStripIntroBlocks,
     pdfRedactionTopCm,
@@ -189,6 +191,10 @@ router.put('/', async (req: Request, res: Response) => {
   if (concurrency != null) {
     pairs.push(['llm_max_concurrency', String(concurrency)]);
     pairs.push(['llm_sequential_mode', String(concurrency <= 1)]);
+  }
+
+  if (anthropicAdaptiveThinkingByModel !== undefined) {
+    pairs.push(['llm_anthropic_adaptive_thinking_by_model', JSON.stringify(readAdaptiveThinkingByModel(anthropicAdaptiveThinkingByModel))]);
   }
 
   if (provider && typeof provider === 'string') {
@@ -292,8 +298,11 @@ router.put('/', async (req: Request, res: Response) => {
 
   const validPairs = pairs.filter((p): p is [string, string] => p[1] !== undefined);
 
-  for (const [key, value] of validPairs) {
-    await execute('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)', [key, value]);
+  if (validPairs.length) {
+    await getClient().batch(validPairs.map(([key, value]) => ({
+      sql: 'INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)',
+      args: [key, value],
+    })), 'write');
   }
 
   if (typeof assignmentTeacherPassword === 'string' && assignmentTeacherPassword.trim()) {
@@ -336,7 +345,7 @@ router.get('/models', async (req: Request, res: Response) => {
     if (provider === 'openai') {
       models = await fetchOpenAIModels(apiKey, baseUrl || 'https://api.openai.com/v1');
     } else if (provider === 'anthropic') {
-      models = await fetchAnthropicModels(apiKey);
+      return res.json(await fetchAnthropicModels(apiKey));
     } else if (provider === 'gemini') {
       models = await fetchGeminiModels(apiKey);
     } else if (provider === 'ollama') {
@@ -457,6 +466,7 @@ router.post('/test', async (req: Request, res: Response) => {
         apiKey: body.apiKeys?.[body.provider] || body.apiKey || '',
         apiKeys: body.apiKeys || {},
         model: body.model || '',
+        anthropicAdaptiveThinkingByModel: readAdaptiveThinkingByModel(body.anthropicAdaptiveThinkingByModel),
         baseUrl: body.baseUrl || '',
         maxConcurrency: Math.max(1, parseInt(String(body.maxConcurrency), 10) || 1),
         temperatureEnabled: body.temperatureEnabled === true,

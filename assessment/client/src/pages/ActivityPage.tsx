@@ -23,6 +23,10 @@ import { bulkExistingPolicyActions, isExistingArtifactsConflict, type BulkExisti
 import { useRecordActions } from '../hooks/useRecordActions';
 import { useAiBatchStore, type ActivityGenerationRequest } from '../stores/aiBatchStore';
 import { useRecordsUnsavedStore } from '../stores/recordsUnsavedStore';
+import { RecordsFindDialog } from '../features/records/RecordsFindDialog';
+import { ContentHistoryCell } from '../features/records/ContentHistoryCell';
+import { type RecordsFindField, type RecordsFindTarget } from '../features/records/recordsFind';
+import { findTargetClass, useRecordsFindTarget } from '../features/records/useRecordsFindTarget';
 
 interface ActivityDate { id: number; activity_date: string; lesson_no: number; progress: string; journal: string; source_mode: string; pending_file_count: number; updated_at?: string }
 interface ActivityFile { id: number; filename: string; summarized_at: string }
@@ -30,6 +34,12 @@ interface StudentRow { id: number; student_num: number; name: string; summary: s
 interface PlanRow { lessonNo: number; progress: string; kind: string }
 interface PendingActivityImport { file?: File; folderPath?: string; selectedDate: string; allowDateFolders: boolean }
 type ActivityView = 'activity' | 'observation' | 'reflection' | 'comprehensive';
+const activityFindTypes: Array<{ value: ActivityView; label: string }> = [
+  { value: 'activity', label: '활동' },
+  { value: 'observation', label: '관찰' },
+  { value: 'reflection', label: '성찰' },
+  { value: 'comprehensive', label: '종합' },
+];
 const scopeOf = (item: ClassItem): AcademicSubjectScope => ({ year: item.year, semester: item.semester, grade: item.grade, subject: item.subject });
 function nextDateAfter(value?: string) {
   const date = value ? new Date(`${value}T12:00:00`) : new Date();
@@ -63,6 +73,7 @@ export default function ActivityPage() {
   const [linkedSubjects, setLinkedSubjects] = useState<Record<string, boolean>>({});
   const [uploadingCell, setUploadingCell] = useState('');
   const [showBatchResults, setShowBatchResults] = useState(false);
+  const [showFind, setShowFind] = useState(false);
   const [generatedCells, setGeneratedCells] = useState<Set<string>>(new Set());
   const [llmErrors, setLlmErrors] = useState<Record<string, { error: string; result?: string }>>({});
   const [savedSemesterSummaries, setSavedSemesterSummaries] = useState<Record<number, string>>({});
@@ -215,6 +226,45 @@ export default function ActivityPage() {
     Object.values(tables).flat().forEach(student => byId.set(student.id, student));
     return [...byId.values()].sort((a, b) => a.student_num - b.student_num);
   }, [rosterStudents, tables]);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const setFindTarget = useRecordsFindTarget(tableRef, tableScrollRef, frozenLayout.total);
+  useEffect(() => { setShowFind(false); }, [classId]);
+
+  const findFields = useMemo<RecordsFindField[]>(() => {
+    if (!showFind) return [];
+    const fields = dates.flatMap(date => {
+      const rows = new Map((tables[date.id] ?? []).map(row => [row.id, row]));
+      const label = `${date.activity_date} · ${date.lesson_no}차시`;
+      return [
+        { key: `${date.id}-activity`, type: 'activity' as const, date: date.activity_date,
+          label: `${label} · 활동`, read: (id: number) => rows.get(id)?.summary },
+        { key: `${date.id}-observation`, type: 'observation' as const, date: date.activity_date,
+          label: `${label} · 관찰`, read: (id: number) => rows.get(id)?.observation },
+        { key: `${date.id}-reflection`, type: 'reflection' as const, date: date.activity_date,
+          label: `${label} · 성찰`, read: (id: number) => {
+            const row = rows.get(id);
+            return row && [row.plus_text, row.minus_text, row.interesting_text].filter(Boolean).join('\n');
+          } },
+      ];
+    });
+    return [
+      ...fields,
+      { key: '_comprehensive', type: 'comprehensive', label: '종합', read: id => currentSemesterSummaries[id] },
+    ];
+  }, [showFind, dates, tables, currentSemesterSummaries]);
+  const findDates = useMemo(() => [...new Set(dates.map(date => date.activity_date).filter(Boolean))].sort(), [dates]);
+
+  const revealFindTarget = (target: RecordsFindTarget) => {
+    const field = target.field;
+    if (field && field.type !== 'record') {
+      const view = field.type;
+      setViews(current => current.has(view) ? current : new Set([...current, view]));
+      if (field.date && selectedDate !== 'all' && selectedDate !== field.date) setSelectedDate(field.date);
+    }
+    setShowFind(false);
+    setFindTarget(target);
+  };
+
   useEffect(() => {
     if (aiBatchUpdates.length < appliedUpdateCountRef.current) appliedUpdateCountRef.current = 0;
     const pending = aiBatchUpdates.slice(appliedUpdateCountRef.current)
@@ -601,6 +651,7 @@ export default function ActivityPage() {
   };
 
   const hasDateViews = views.has('activity') || views.has('observation') || views.has('reflection');
+  const hasDateColumns = hasDateViews && visibleDates.length > 0;
   const leading = [
     <HeaderViewToggleGroup key="views" options={([['activity','활동'],['observation','관찰'],['reflection','성찰'],['comprehensive','종합']] as const).map(([value,label]) => ({ value, label, active: views.has(value) }))} onToggle={toggleView}/>,
     hasDateViews && (
@@ -611,6 +662,7 @@ export default function ActivityPage() {
   ];
   const canGenerate = views.size === 1 && (views.has('activity') || views.has('comprehensive'));
   const headerActions: PageHeaderAction[] = [
+    { kind: 'find', key: 'find', onClick: () => setShowFind(true), disabled: !selectedClass || loading },
     { kind: 'refresh', key: 'refresh', onClick: () => void refresh(), disabled: busy, title: '새로고침', ariaLabel: '새로고침' },
     ...((views.has('activity') || views.has('reflection')) ? [{ kind: 'upload' as const, key: 'artifacts', type: 'custom' as const, render: () => <HeaderImportMenu loading={busy} disabled={busy} onZip={file => importZip(file)} onFolder={folderPath => importFolder(folderPath)}/> }] : []),
     ...(canGenerate ? [{ kind: 'execute' as const, key: 'record', type: 'custom' as const, render: () => <ExecutionModeMenu label="작성" onImmediate={() => void startRecord('immediate')} onBatch={() => void startRecord('batch')} disabled={busy || batchGenerating} immediateTitle="즉시 작성" batchTitle="배치 작성"/> }] : []),
@@ -661,13 +713,22 @@ export default function ActivityPage() {
       const tableKey = String(date.id);
       const savedRow = savedTables[tableKey]?.find(item => item.id === row.id);
       if (column.kind === 'files') content = <CompactArtifactCell files={row.files || []} pending={pendingFiles} uploading={uploadingCell === `${student.id}:${date.id}`} onPreview={file => openArtifactPreview({ id: file.id, filename: file.filename, source: 'activity' })} onUpload={editingLocked ? undefined : files => uploadStudentFiles(student, date, files)}/>;
-      if (column.kind === 'activity') content = <div className="records-table-fill-content group/llm-error relative"><StableTextarea className={`textarea w-full disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 ${activityError ? 'border-rose-300 bg-rose-50' : row.summary !== savedRow?.summary ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} disabled={activityCellLocked || editingLocked} title={activityCellLocked ? 'AI 생성 진행 중이라 수정할 수 없습니다.' : undefined} value={row.summary || ''} onChange={event => updateActivitySummary(row.id, date.id, event.target.value)}/>{activityError && <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-80 -translate-x-1/2 rounded-md border border-rose-200 bg-rose-50 p-3 text-left text-xs text-rose-950 shadow-lg group-hover/llm-error:block group-focus-within/llm-error:block"><div className="mb-1 font-semibold text-rose-700">LLM 오류</div><div className="whitespace-pre-wrap">{activityError.error}</div>{activityError.result && <div className="mt-2 whitespace-pre-wrap border-t border-rose-200 pt-2 text-rose-800">{activityError.result}</div>}</div>}</div>;
+      if (column.kind === 'activity') content = <div className="records-table-fill-content group/llm-error relative"><StableTextarea className={`textarea w-full read-only:cursor-not-allowed read-only:bg-gray-100 read-only:text-gray-500 ${activityError ? 'border-rose-300 bg-rose-50' : row.summary !== savedRow?.summary ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} readOnly={activityCellLocked || editingLocked} tabIndex={activityCellLocked || editingLocked ? -1 : undefined} title={activityCellLocked ? 'AI 생성 진행 중이라 수정할 수 없습니다.' : undefined} value={row.summary || ''} onChange={event => updateActivitySummary(row.id, date.id, event.target.value)}/>{activityError && <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-80 -translate-x-1/2 rounded-md border border-rose-200 bg-rose-50 p-3 text-left text-xs text-rose-950 shadow-lg group-hover/llm-error:block group-focus-within/llm-error:block"><div className="mb-1 font-semibold text-rose-700">LLM 오류</div><div className="whitespace-pre-wrap">{activityError.error}</div>{activityError.result && <div className="mt-2 whitespace-pre-wrap border-t border-rose-200 pt-2 text-rose-800">{activityError.result}</div>}</div>}</div>;
       if (column.kind === 'absent') content = <input type="checkbox" checked={!!row.is_absent} disabled={excelMode || editingLocked} onChange={event => setTables(current => ({ ...current, [tableKey]: current[tableKey].map(item => item.id === row.id ? { ...item, is_absent: event.target.checked ? 1 : 0 } : item) }))}/>;
-      if (column.kind === 'observation') content = excelMode ? <span className="whitespace-pre-wrap">{row.observation || '-'}</span> : <StableTextarea className={`textarea w-full disabled:bg-gray-100 disabled:text-gray-400 ${row.observation !== savedRow?.observation ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} disabled={!!row.is_absent || editingLocked} value={row.observation || ''} onChange={event => setTables(current => ({ ...current, [tableKey]: current[tableKey].map(item => item.id === row.id ? { ...item, observation: event.target.value } : item) }))}/>;
+      if (column.kind === 'observation') content = excelMode ? <span className="whitespace-pre-wrap">{row.observation || '-'}</span> : <StableTextarea className={`textarea w-full read-only:bg-gray-100 read-only:text-gray-400 ${row.observation !== savedRow?.observation ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} readOnly={!!row.is_absent || editingLocked} tabIndex={row.is_absent || editingLocked ? -1 : undefined} value={row.observation || ''} onChange={event => setTables(current => ({ ...current, [tableKey]: current[tableKey].map(item => item.id === row.id ? { ...item, observation: event.target.value } : item) }))}/>;
       if (column.kind === 'reflection') content = row.plus_text || row.minus_text || row.interesting_text
         ? <div className="whitespace-pre-wrap text-xs leading-5"><div><span className="font-medium text-gray-600">Plus:</span> {row.plus_text}</div><div><span className="font-medium text-gray-600">Minus:</span> {row.minus_text}</div><div><span className="font-medium text-gray-600">Interesting:</span> {row.interesting_text}</div></div>
         : <span className="text-gray-300">-</span>;
-      return <td key={column.key} className={`relative border-r px-2 py-2 align-top ${column.kind === 'activity' || column.kind === 'observation' ? 'records-table-fill-cell' : ''} ${column.kind === 'absent' ? 'text-center' : ''} ${column.kind === 'files' && pendingFiles ? 'border-amber-300 bg-amber-50' : ''}`} style={{ width, minWidth: width }}>{content}{renderCellResizeHandles(student.id, column.key, column.width)}</td>;
+      const { kind } = column;
+      const searchable = kind === 'activity' || kind === 'observation' || kind === 'reflection';
+      return <ContentHistoryCell key={column.key} data-find-field={searchable ? column.key : undefined} tabIndex={searchable ? -1 : undefined}
+        history={searchable ? {
+          classId, studentId: student.id, field: 'text', kind,
+          scope: kind === 'reflection' ? date.activity_date : String(date.id),
+          label: `${student.name} · ${date.activity_date} · ${column.label}`,
+        } : undefined}
+        className={`relative border-r px-2 py-2 align-top ${column.kind === 'activity' || column.kind === 'observation' ? 'records-table-fill-cell' : ''} ${column.kind === 'absent' ? 'text-center' : ''} ${column.kind === 'files' && pendingFiles ? 'border-amber-300 bg-amber-50' : ''} ${searchable ? findTargetClass : ''}`}
+        style={{ width, minWidth: width }}>{content}{renderCellResizeHandles(student.id, column.key, column.width)}</ContentHistoryCell>;
     })}</>;
   };
   const comprehensiveCell = (student: StudentRow) => {
@@ -675,20 +736,24 @@ export default function ActivityPage() {
     const locked = isAiCellLocked(classId, student.id, 'activity', '__ACTIVITY_SEMESTER__');
     const error = llmErrors[key];
     const height = rowHeights[String(student.id)];
-    return <td className="records-table-fill-cell relative border-r p-1 align-top" style={{ width: comprehensiveWidth, minWidth: comprehensiveWidth }}>
+    return <ContentHistoryCell data-find-field="_comprehensive" tabIndex={-1}
+      history={{ classId, studentId: student.id, field: 'text', kind: 'activity-comprehensive', scope: '', label: `${student.name} · 활동 종합` }}
+      className={`records-table-fill-cell relative border-r p-1 align-top ${findTargetClass}`}
+      style={{ width: comprehensiveWidth, minWidth: comprehensiveWidth }}>
       <div className="records-table-fill-content group/llm-error relative">
         <StableTextarea
-          className={`textarea w-full text-sm disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 ${error ? 'border-rose-300 bg-rose-50' : currentSemesterSummaries[student.id] !== (savedSemesterSummaries[student.id] || '') ? 'border-amber-300 bg-amber-50' : ''}`}
+          className={`textarea w-full text-sm read-only:cursor-not-allowed read-only:bg-gray-100 read-only:text-gray-500 ${error ? 'border-rose-300 bg-rose-50' : currentSemesterSummaries[student.id] !== (savedSemesterSummaries[student.id] || '') ? 'border-amber-300 bg-amber-50' : ''}`}
           style={{ minHeight: 80, height }}
           value={student.semester_summary || ''}
           onChange={event => updateSemesterSummary(student.id, event.target.value)}
-          disabled={locked || editingLocked}
+          readOnly={locked || editingLocked}
+          tabIndex={locked || editingLocked ? -1 : undefined}
           title={locked ? 'AI 생성 진행 중이라 수정할 수 없습니다.' : undefined}
         />
         {error && <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-80 -translate-x-1/2 rounded-md border border-rose-200 bg-rose-50 p-3 text-left text-xs text-rose-950 shadow-lg group-hover/llm-error:block group-focus-within/llm-error:block"><div className="mb-1 font-semibold text-rose-700">LLM 오류</div><div className="whitespace-pre-wrap">{error.error}</div>{error.result && <div className="mt-2 whitespace-pre-wrap border-t border-rose-200 pt-2 text-rose-800">{error.result}</div>}</div>}
       </div>
       {renderCellResizeHandles(student.id, '_comprehensive', 320)}
-    </td>;
+    </ContentHistoryCell>;
   };
   const dateHeader = (date: ActivityDate) => {
     const headerRowKey = -1_000_000_000 - Math.abs(date.id);
@@ -705,7 +770,7 @@ export default function ActivityPage() {
       <span className="text-[11px] text-gray-400">진도</span>
       <div className="h-full min-h-7 min-w-0 overflow-auto rounded border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-600">{date.progress || '진도 없음'}</div>
       <span className="text-[11px] text-gray-400">일지</span>
-      {excelMode ? <div className="h-full min-h-0 overflow-auto whitespace-pre-wrap rounded border border-gray-200 bg-gray-50 px-2 py-1">{date.journal || '-'}</div> : <StableTextarea className="textarea h-full min-h-0 w-full resize-none px-2 py-1 text-xs" value={date.journal || ''} disabled={editingLocked} onChange={event => updateDate(date.id, { journal: event.target.value })}/>}
+      {excelMode ? <div className="h-full min-h-0 overflow-auto whitespace-pre-wrap rounded border border-gray-200 bg-gray-50 px-2 py-1">{date.journal || '-'}</div> : <StableTextarea className="textarea h-full min-h-0 w-full resize-none px-2 py-1 text-xs" value={date.journal || ''} readOnly={editingLocked} tabIndex={editingLocked ? -1 : undefined} onChange={event => updateDate(date.id, { journal: event.target.value })}/>}
     </div>
     <div className="records-table-column-resize-handle absolute inset-y-0 right-0 z-20 cursor-col-resize" title="드래그하여 수업 열 너비 조절" onMouseDown={event => handleColumnResizeStart(event, lastColumnKey, lastColumnWidth)}/>
     <div className="records-table-row-resize-handle absolute inset-x-0 bottom-0 z-20 cursor-row-resize" title="드래그하여 날짜·차시·진도·일지 영역 높이 조절" onMouseDown={event => handleRowResizeStart(event, headerRowKey, 168, 160)}/>
@@ -713,14 +778,20 @@ export default function ActivityPage() {
   };
 
   return <PageLayout<RecordsTreeNode> sidebar={sidebar} header={{ leading, actions: headerActions }}>
+    {selectedClass && <RecordsFindDialog key={classId} open={showFind && !loading} students={students} fields={findFields}
+      types={activityFindTypes} dates={findDates} onFind={revealFindTarget} onClose={() => setShowFind(false)}/>}
     {selectedClass && planLinkError?.classId === selectedClass.id && (
       <p role="alert" className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">{planLinkError.message}</p>
     )}
-    <div className="flex-1 overflow-auto scrollbar-stable bg-white pb-32">
-      {!selectedClass ? <div className="flex h-full items-center justify-center text-gray-400">왼쪽에서 강의실을 선택하세요.</div> : hasDateViews && !dates.length ? <div className="flex h-full flex-col items-center justify-center gap-3 text-gray-400"><span>표시할 수업이 없습니다.</span>{!excelMode && <button type="button" className="btn-secondary" onClick={() => insertDate(0)}><Plus size={14}/> 수업 추가</button>}</div> : <div className="w-max pr-32"><table ref={tableRef} className="records-table border-collapse text-left text-sm" style={{ tableLayout: 'fixed', width: tableTotalWidth, minWidth: tableTotalWidth }}>
+    <div ref={tableScrollRef} className="flex-1 overflow-auto scrollbar-stable bg-white pb-32">
+      {selectedClass && hasDateViews && !dates.length && <div className="flex items-center gap-3 border-b px-4 py-2 text-sm text-gray-500">
+        <span>표시할 수업이 없습니다.</span>
+        {!excelMode && <button type="button" className="btn-secondary" onClick={() => insertDate(0)}><Plus size={14}/> 수업 추가</button>}
+      </div>}
+      {!selectedClass ? <div className="flex h-full items-center justify-center text-gray-400">왼쪽에서 강의실을 선택하세요.</div> : <div className="w-max pr-32"><table ref={tableRef} className="records-table border-collapse text-left text-sm" style={{ tableLayout: 'fixed', width: tableTotalWidth, minWidth: tableTotalWidth }}>
         <colgroup>{tableColumnWidths.map((width, index) => <col key={index} style={{ width, minWidth: width }}/>)}</colgroup>
-        <thead className="sticky top-0 z-20 bg-gray-50 shadow-sm"><tr><RecordsFrozenHeader layout={frozenLayout} rowSpan={hasDateViews ? 2 : 1} allSelected={allStudentsSelected} onToggleAll={toggleAllStudents} onResize={handleColumnResizeStart}/>{hasDateViews && visibleDates.map(dateHeader)}{views.has('comprehensive') && <th rowSpan={hasDateViews ? 2 : 1} className="relative border-b border-r bg-amber-50/60 px-4 py-3 text-center font-semibold text-gray-800 select-none" style={{ width: comprehensiveWidth, minWidth: comprehensiveWidth }}>활동 종합 기록<div className="records-table-column-resize-handle absolute bottom-0 right-0 top-0 z-10 cursor-col-resize bg-transparent" onMouseDown={event => handleColumnResizeStart(event, '_comprehensive', 320)}/></th>}</tr>{hasDateViews && <tr>{visibleDates.map((date, index) => <Fragment key={date.id}>{dateSubHeaders(date, index)}</Fragment>)}</tr>}</thead>
-        <tbody className="divide-y divide-gray-100">{students.map(student => { const { classNum, seatNum } = classAndSeat(student.student_num); const rowHeight = rowHeights[String(student.id)] ? rowHeights[String(student.id)] + 10 : undefined; return <tr key={student.id} className="records-table-row" style={{ height: rowHeight }}><RecordsFrozenStudentCells layout={frozenLayout} rowKey={student.id} classNum={classNum} studentNum={seatNum} name={student.name} selected={selectedStudentIds.has(student.id)} onToggle={() => toggleStudentSelection(student.id)} renderResizeHandles={renderCellResizeHandles}/>{hasDateViews && visibleDates.map(date => <Fragment key={date.id}>{dateCells(student, date)}</Fragment>)}{views.has('comprehensive') && comprehensiveCell(student)}</tr>; })}
+        <thead className="sticky top-0 z-20 bg-gray-50 shadow-sm"><tr><RecordsFrozenHeader layout={frozenLayout} rowSpan={hasDateColumns ? 2 : 1} allSelected={allStudentsSelected} onToggleAll={toggleAllStudents} onResize={handleColumnResizeStart}/>{hasDateColumns && visibleDates.map(dateHeader)}{views.has('comprehensive') && <th rowSpan={hasDateColumns ? 2 : 1} className="relative border-b border-r bg-amber-50/60 px-4 py-3 text-center font-semibold text-gray-800 select-none" style={{ width: comprehensiveWidth, minWidth: comprehensiveWidth }}>활동 종합 기록<div className="records-table-column-resize-handle absolute bottom-0 right-0 top-0 z-10 cursor-col-resize bg-transparent" onMouseDown={event => handleColumnResizeStart(event, '_comprehensive', 320)}/></th>}</tr>{hasDateColumns && <tr>{visibleDates.map((date, index) => <Fragment key={date.id}>{dateSubHeaders(date, index)}</Fragment>)}</tr>}</thead>
+        <tbody className="divide-y divide-gray-100">{students.map(student => { const { classNum, seatNum } = classAndSeat(student.student_num); const rowHeight = rowHeights[String(student.id)] ? rowHeights[String(student.id)] + 10 : undefined; return <tr key={student.id} data-find-student={student.id} tabIndex={-1} className={`records-table-row ${findTargetClass}`} style={{ height: rowHeight }}><RecordsFrozenStudentCells layout={frozenLayout} rowKey={student.id} classNum={classNum} studentNum={seatNum} name={student.name} selected={selectedStudentIds.has(student.id)} onToggle={() => toggleStudentSelection(student.id)} renderResizeHandles={renderCellResizeHandles}/>{hasDateViews && visibleDates.map(date => <Fragment key={date.id}>{dateCells(student, date)}</Fragment>)}{views.has('comprehensive') && comprehensiveCell(student)}</tr>; })}
           {hasDateViews && visibleDates.length > 0 && <tr className="h-10 bg-gray-50/60"><td colSpan={4} className="border-r"/>{visibleDates.map(date => <td key={`delete-${date.id}`} colSpan={dateColumnCount} className="border-r text-center">{!excelMode && date.source_mode === 'app' && <button type="button" className="rounded p-1.5 text-red-500 hover:bg-red-50" title={`${date.activity_date} 수업 삭제`} aria-label={`${date.activity_date} 수업 삭제`} onClick={() => void deleteDate(date)}><Trash2 size={14}/></button>}</td>)}{views.has('comprehensive') && <td className="border-r"/>}</tr>}
         </tbody>
       </table></div>}

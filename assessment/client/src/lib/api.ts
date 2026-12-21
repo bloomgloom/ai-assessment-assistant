@@ -179,6 +179,8 @@ export const recordsApi = {
   ) => api.put(`/records/students/${studentId}/content`, data),
   getScoreHistory: (classId: number) =>
     api.get(`/records/classes/${classId}/score-history`, { params: { t: Date.now() } }),
+  getContentHistory: (classId: number, studentId: number, params: { kind: string; scope: string; field: string }, signal: AbortSignal) =>
+    api.get(`/records/classes/${classId}/students/${studentId}/content-history`, { params, signal }),
   exportExcel: (sessionId: number, type: 'comments' | 'scoring') =>
     api.get(`/records/sessions/${sessionId}/export?type=${type}`, { responseType: 'blob' }),
   exportFull: (classId: number) =>

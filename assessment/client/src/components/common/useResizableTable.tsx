@@ -142,7 +142,7 @@ export function useResizableTable<RowKey extends string | number>({
   const handleKeyNavigation = (event: React.KeyboardEvent, rowIndex: number, columnIndex: number) => {
     if (event.key !== 'Tab' && event.key !== 'Enter') return;
     const cells = Array.from(
-      tableRef.current?.querySelectorAll<HTMLElement>('[data-row][data-col]:not(:disabled)') ?? []
+      tableRef.current?.querySelectorAll<HTMLElement>('[data-row][data-col]:not(:disabled, [tabindex="-1"])') ?? []
     ).sort((a, b) => {
       const rowDifference = Number(a.dataset.row ?? 0) - Number(b.dataset.row ?? 0);
       return rowDifference || Number(a.dataset.col ?? 0) - Number(b.dataset.col ?? 0);

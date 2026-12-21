@@ -2,6 +2,7 @@ import { createClient, type Client, type InValue } from '@libsql/client';
 import path from 'path';
 import { DATA_DIR, ensureDir } from './storage';
 import { ACTIVITY_KINDS } from './activityRules';
+import { initContentHistory } from './contentHistory';
 
 ensureDir(DATA_DIR);
 
@@ -456,6 +457,7 @@ export async function initDb(): Promise<void> {
        )`
   );
   await migrateLessonPlanKinds();
+  await initContentHistory(db);
   initialized = true;
 }
 

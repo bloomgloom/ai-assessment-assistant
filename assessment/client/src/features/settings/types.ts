@@ -26,6 +26,7 @@ export interface SettingsState {
   apiKey: string;
   apiKeys: Record<string, string>;
   model: string;
+  anthropicAdaptiveThinkingByModel?: Record<string, boolean>;
   baseUrl: string;
   maxConcurrency: number;
   temperatureEnabled: boolean;

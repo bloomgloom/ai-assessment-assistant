@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle, Loader2, Save, Terminal } from 'lucide-reac
 import { AiProgressOverlay } from '../../components/common/AiProgressOverlay';
 import { startDisplaySleepPrevention, stopDisplaySleepPrevention } from '../../lib/displaySleepPrevention';
 import { hasSaveChanges } from '../../lib/saveChanges';
+import { pageShortcutKeys, usePageShortcuts } from '../../hooks/usePageShortcuts';
 
 interface PythonRuntimeState {
   ready: boolean;
@@ -164,6 +165,8 @@ export function PythonEnvironmentSettings() {
     }
   };
 
+  usePageShortcuts({ save: loading ? undefined : { onClick: applyRequirements, disabled: installing } });
+
   const progress = progressTotal > 0 ? Math.round((progressCurrent / progressTotal) * 100) : 0;
 
   return (
@@ -211,7 +214,7 @@ export function PythonEnvironmentSettings() {
             </label>
 
             <div className="flex items-center gap-3">
-              <button className="btn-primary" onClick={applyRequirements} disabled={installing}>
+              <button className="btn-primary" onClick={applyRequirements} disabled={installing} aria-keyshortcuts={pageShortcutKeys.save}>
                 <Save size={14} />저장 및 적용
               </button>
               {saved && <span className="flex items-center gap-1 text-sm text-green-600"><CheckCircle size={14} />적용됨</span>}

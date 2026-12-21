@@ -5,6 +5,7 @@ import { useSettingsController } from './useSettingsController';
 import { AnthropicEffort, GeminiThinkingLevel, OpenAIReasoningEffort, SettingsTab } from './types';
 import { hasDesktopFileDialogs, openFiles } from '../../lib/desktopFiles';
 import { PythonEnvironmentSettings } from './PythonEnvironmentSettings';
+import { pageShortcutKeys, usePageShortcuts } from '../../hooks/usePageShortcuts';
 
 interface SettingsContentProps extends ReturnType<typeof useSettingsController> {
   activeTab: SettingsTab;
@@ -59,6 +60,15 @@ export function SettingsContent({
   handleOpenAITaskReasoningEffortChange,
   handleResetOutputOverrides,
 }: SettingsContentProps) {
+  const aiSaveDisabled = saving || !canSave;
+  const saveAssignmentLimit = () =>
+    saveAssignmentUploadApprovalMb(settings.assignmentUploadApprovalMb).then(() => alert('저장되었습니다.'));
+  usePageShortcuts({ save: activeTab === 'ai'
+    ? { onClick: handleSave, disabled: aiSaveDisabled }
+    : activeTab === 'assignment'
+      ? { onClick: saveAssignmentLimit }
+      : undefined });
+
   const [showApiKey, setShowApiKey] = useState(false);
   const [teacherPassword, setTeacherPassword] = useState('');
   const [teacherPasswordConfirm, setTeacherPasswordConfirm] = useState('');
@@ -201,7 +211,8 @@ export function SettingsContent({
                 onChange={(e) => setSettings((s) => ({
                   ...s,
                   apiKey: e.target.value,
-                  apiKeys: { ...s.apiKeys, [s.provider]: e.target.value }
+                  apiKeys: { ...s.apiKeys, [s.provider]: e.target.value },
+                  ...(s.provider === 'anthropic' ? { anthropicAdaptiveThinkingByModel: {} } : {}),
                 }))}
               />
               <button
@@ -578,7 +589,7 @@ export function SettingsContent({
 
         {/* 저장 / 테스트 */}
         <div className="flex items-center gap-3 pt-2">
-          <button className="btn-primary" onClick={handleSave} disabled={saving || !canSave}>
+          <button className="btn-primary disabled:bg-gray-200 disabled:text-gray-500" onClick={handleSave} disabled={aiSaveDisabled} aria-keyshortcuts={pageShortcutKeys.save}>
             {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
             저장
           </button>
@@ -639,7 +650,8 @@ export function SettingsContent({
                 <span className="text-sm text-gray-500">MB 초과 시 확인</span>
               </div>
             </label>
-            <button className="btn-primary" onClick={() => saveAssignmentUploadApprovalMb(settings.assignmentUploadApprovalMb).then(() => alert('저장되었습니다.'))}>
+            <button className="btn-primary"
+              onClick={saveAssignmentLimit} aria-keyshortcuts={pageShortcutKeys.save}>
               <Save size={14} /> 저장
             </button>
           </div>

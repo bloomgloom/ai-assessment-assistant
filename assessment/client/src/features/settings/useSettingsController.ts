@@ -1,4 +1,4 @@
-import { SetStateAction, useEffect, useState } from 'react';
+import { SetStateAction, useEffect, useRef, useState } from 'react';
 import { settingsApi } from '../../lib/api';
 import { saveBlob } from '../../lib/desktopFiles';
 import { downloadFilename } from '../../lib/backupFilename';
@@ -133,7 +133,21 @@ export function useSettingsController() {
   const [restoring, setRestoring] = useState(false);
   const [inputOptionsSaving, setInputOptionsSaving] = useState(false);
 
-  const [compatibleModels, setCompatibleModels] = useState<string[]>([]);
+  const [modelList, setModelList] = useState<{
+    provider: string;
+    baseUrl: string;
+    apiKey: string;
+    models: string[];
+  }>();
+  const [claudeModelThinking, setClaudeModelThinking] = useState<{
+    apiKey: string;
+    byModel: Record<string, boolean>;
+  }>();
+  const modelListRequest = useRef(0);
+  const compatibleModels = modelList && modelList.provider === settings.provider
+    && modelList.baseUrl === settings.baseUrl
+    && modelList.apiKey === (settings.apiKeys?.[settings.provider] || settings.apiKey || '')
+    ? modelList.models : [];
   const [fetchingModels, setFetchingModels] = useState(false);
   const [modelFetchError, setModelFetchError] = useState<string | null>(null);
 
@@ -162,44 +176,41 @@ export function useSettingsController() {
     });
   }, []);
 
-  const fetchModelsForProvider = async (provider: string, baseUrl: string, apiKey: string, currentModel: string) => {
+  const fetchModelsForProvider = async (provider: string, baseUrl: string, apiKey: string) => {
+    const request = ++modelListRequest.current;
     setFetchingModels(true);
     setModelFetchError(null);
     try {
       const r = await settingsApi.getProviderModels(provider, baseUrl, apiKey);
+      if (request !== modelListRequest.current) return;
       const models: string[] = r.data.models || [];
-      setCompatibleModels(models);
-      if (models.length > 0 && (!currentModel || !models.includes(currentModel))) {
-        setSettings((s) => ({
-          ...s,
-          model: models[0],
-          providerSettings: {
-            ...s.providerSettings,
-            [s.provider]: {
-              ...snapshotProviderSettings(s),
-              model: models[0],
-            },
-          },
-        }));
+      setModelList({ provider, baseUrl, apiKey, models });
+      if (provider === 'anthropic') {
+        setClaudeModelThinking({ apiKey, byModel: r.data.adaptiveThinkingByModel || {} });
       }
+      setSettings(s => {
+        if (!models.length || models.includes(s.model) || s.provider !== provider || s.baseUrl !== baseUrl
+          || (s.apiKeys?.[provider] || s.apiKey || '') !== apiKey) return s;
+        return { ...s, model: models[0] };
+      });
     } catch (e: unknown) {
-      setCompatibleModels([]);
+      if (request !== modelListRequest.current) return;
+      setModelList(undefined);
       const msg =
         e && typeof e === 'object' && 'response' in e
           ? ((e as { response?: { data?: { error?: string } } }).response?.data?.error ?? String(e))
           : String(e);
       setModelFetchError(msg);
     } finally {
-      setFetchingModels(false);
+      if (request === modelListRequest.current) setFetchingModels(false);
     }
   };
 
   const handleProviderChange = (provider: string) => {
     setTestResult(null);
     setTestedSignature('');
-    let nextBaseUrl = '';
-    let nextApiKey = '';
-    let nextModel = '';
+    const nextBaseUrl = settings.providerSettings?.[provider]?.baseUrl ?? DEFAULT_URLS[provider] ?? '';
+    const nextApiKey = settings.apiKeys?.[provider] || '';
     setSettings((s) => ({
       ...s,
       provider,
@@ -208,8 +219,8 @@ export function useSettingsController() {
         ...s.providerSettings,
         [s.provider]: snapshotProviderSettings(s),
       },
-      model: (nextModel = s.providerSettings?.[provider]?.model ?? DEFAULT_MODELS[provider] ?? ''),
-      baseUrl: (nextBaseUrl = s.providerSettings?.[provider]?.baseUrl ?? DEFAULT_URLS[provider] ?? ''),
+      model: s.providerSettings?.[provider]?.model ?? DEFAULT_MODELS[provider] ?? '',
+      baseUrl: nextBaseUrl,
       maxConcurrency: s.providerSettings?.[provider]?.maxConcurrency ?? (provider === 'openai-compatible' ? 1 : 5),
       temperatureEnabled: s.providerSettings?.[provider]?.temperatureEnabled === true,
       temperatures: normalizeTemperatures(provider, s.providerSettings?.[provider]?.temperatures),
@@ -219,19 +230,30 @@ export function useSettingsController() {
       outputReasoningEffort: normalizeOpenAIReasoningEffort(s.providerSettings?.[provider]?.outputReasoningEffort),
       anthropicOutputOptions: normalizeAnthropicOutputOptions(s.providerSettings?.[provider]?.anthropicOutputOptions),
     }));
-    nextApiKey = settings.apiKeys?.[provider] || '';
-    setCompatibleModels([]);
+    setModelList(undefined);
     setModelFetchError(null);
-    void fetchModelsForProvider(provider, nextBaseUrl, nextApiKey, nextModel);
+    void fetchModelsForProvider(provider, nextBaseUrl, nextApiKey);
   };
 
-  const withCurrentProviderSettings = (value: SettingsState): SettingsState => ({
-    ...value,
-    providerSettings: {
+  const withCurrentProviderSettings = (value: SettingsState): SettingsState => {
+    const providerSettings = {
       ...value.providerSettings,
       [value.provider]: snapshotProviderSettings(value),
-    },
-  });
+    };
+    const claude = providerSettings.anthropic;
+    const selectedModels = new Set([
+      claude?.model,
+      ...Object.values(claude?.anthropicOutputOptions || {}).map(option => option.model),
+    ]);
+    const claudeKey = value.apiKeys?.anthropic || (value.provider === 'anthropic' ? value.apiKey : '');
+    const capabilities = claudeModelThinking && claudeModelThinking.apiKey === claudeKey
+      ? claudeModelThinking.byModel
+      : value.anthropicAdaptiveThinkingByModel || {};
+    const anthropicAdaptiveThinkingByModel = Object.fromEntries(
+      Object.entries(capabilities).filter(([model, supported]) => selectedModels.has(model) && typeof supported === 'boolean')
+    );
+    return { ...value, providerSettings, anthropicAdaptiveThinkingByModel };
+  };
 
   const settingsSaveSignature = (value: SettingsState) => {
     const {
@@ -270,7 +292,7 @@ export function useSettingsController() {
 
   const handleFetchCompatibleModels = async () => {
     const apiKey = settings.apiKeys?.[settings.provider] || settings.apiKey || '';
-    await fetchModelsForProvider(settings.provider, settings.baseUrl, apiKey, settings.model);
+    await fetchModelsForProvider(settings.provider, settings.baseUrl, apiKey);
   };
 
   const handleSave = async () => {

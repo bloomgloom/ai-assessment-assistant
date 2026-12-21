@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, screen } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, screen, shell } = require('electron');
 const { fork } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -533,6 +533,32 @@ async function startMode(mode) {
   }
 }
 
+function setApplicationMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+    { role: 'fileMenu' },
+    { role: 'editMenu' },
+    {
+      role: 'viewMenu',
+      // Refresh is handled by the current page's toolbar action.
+      submenu: [
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    { role: 'windowMenu' },
+    {
+      role: 'help',
+      submenu: [{ label: 'Learn More', click: () => shell.openExternal('https://electronjs.org') }],
+    },
+  ]));
+}
+
 async function createWindow() {
   const isTrustedAssessmentPreviewSender = (sender) => {
     if (!mainWindow || !sender) return false;
@@ -718,7 +744,10 @@ if (!hasSingleInstanceLock) {
     mainWindow.show();
     mainWindow.focus();
   });
-  app.whenReady().then(createWindow);
+  app.whenReady().then(() => {
+    setApplicationMenu();
+    return createWindow();
+  });
 }
 
 app.on('window-all-closed', () => {

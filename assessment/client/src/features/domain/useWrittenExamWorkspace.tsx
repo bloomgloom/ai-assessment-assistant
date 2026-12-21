@@ -149,16 +149,6 @@ export function useWrittenExamWorkspace(
     if (!state?.items || !dirty || busy) return;
     void operation(persistItems);
   };
-  useEffect(() => {
-    if (!scope) return;
-    const onSave = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return;
-      event.preventDefault();
-      save();
-    };
-    window.addEventListener('keydown', onSave);
-    return () => window.removeEventListener('keydown', onSave);
-  });
   const actions: PageHeaderAction[] = [
     ...(kind === 'items' ? [{
       kind: 'save' as const, key: 'save-written-items',

@@ -106,17 +106,26 @@ async function syncExcelClass(classId: string | number): Promise<void> {
       );
       const dateRow = await queryOne<{ id: number }>('SELECT id FROM activity_dates WHERE class_id=? AND activity_date=?', [classId, item.date]);
       if (!dateRow) continue;
-      await execute('DELETE FROM activity_observations WHERE activity_date_id=?', [dateRow.id]);
+      const observedStudents = new Set<number>();
       for (const observation of item.observations) {
         const expectedStudentNum = cls.grade * 10000 + observation.classNum * 100 + observation.seatNum;
         const student = students.find(candidate => candidate.student_num === expectedStudentNum);
         if (!student) continue;
+        observedStudents.add(student.id);
         await execute(
           `INSERT INTO activity_observations(student_id,activity_date_id,is_absent,note,updated_at)
            VALUES(?,?,?,?,datetime('now'))
            ON CONFLICT(student_id,activity_date_id) DO UPDATE SET is_absent=excluded.is_absent,note=excluded.note,updated_at=datetime('now')`,
           [student.id, dateRow.id, observation.absent ? 1 : 0, observation.note]
         );
+      }
+      const existingObservations = await queryAll<{ student_id: number }>(
+        'SELECT student_id FROM activity_observations WHERE activity_date_id=?', [dateRow.id]
+      );
+      for (const { student_id } of existingObservations) {
+        if (!observedStudents.has(student_id)) {
+          await execute('DELETE FROM activity_observations WHERE activity_date_id=? AND student_id=?', [dateRow.id, student_id]);
+        }
       }
     }
     const activeDates = dates.map(item => item.date);
