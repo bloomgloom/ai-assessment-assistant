@@ -55,6 +55,7 @@ function createDefaultCommentsCommonItem(): CommentsItem {
 type DomainAiChatKind = 'standards' | 'scoring' | 'records';
 
 const DOMAIN_AI_CHAT_KINDS: DomainAiChatKind[] = ['standards', 'scoring', 'records'];
+const SUBJECT_DOMAINS_CHAT_KEY = 'chat:ratio';
 
 function domainAiChatPromptKey(kind: DomainAiChatKind) {
   return `chat:${kind}`;
@@ -109,7 +110,10 @@ export function useDomainController() {
   const [evalChecked, setEvalChecked] = useState<Set<number>>(new Set());
   const [commentsChecked, setCommentsChecked] = useState<Set<number>>(new Set());
   const [standardsMetaPrompt, setStandardsMetaPrompt] = useState<string>('');
-  const [subjectDomainsMetaPrompt, setSubjectDomainsMetaPrompt] = useState<string>('');
+  const [subjectDomainsChat, setSubjectDomainsChat] = useState<AiChatMessage[]>([]);
+  const [subjectDomainsDraft, setSubjectDomainsDraft] = useState('');
+  const [chattingSubjectDomains, setChattingSubjectDomains] = useState(false);
+  const [subjectDomainsStatus, setSubjectDomainsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [subjectCommentsPrompt, setSubjectCommentsPrompt] = useState<string>('');
   const [subjectCommentsChat, setSubjectCommentsChat] = useState<AiChatMessage[]>([]);
   const [subjectCommentsDraft, setSubjectCommentsDraft] = useState('');
@@ -141,6 +145,7 @@ export function useDomainController() {
   const setHasUnsavedChanges = useRecordsUnsavedStore(state => state.setHasUnsavedChanges);
   const runAiAction = useAiAction();
   const domainRestoredRef = useRef(false);
+  const selectionRevision = useRef(0);
 
   useEffect(() => {
     setHasUnsavedChanges(isDirty, 'domains');
@@ -222,7 +227,12 @@ export function useDomainController() {
   }, []);
 
   const loadCriteria = useCallback(async (sub: SubjectItem, domainName: string, isCustom: boolean) => {
+    const revision = ++selectionRevision.current;
     setIsDirty(false);
+    setSubjectDomainsChat([]);
+    setSubjectDomainsDraft('');
+    setChattingSubjectDomains(false);
+    setGeneratingSubjectDomains(false);
     setDomainAiChats({ standards: [], scoring: [], records: [] });
     setDomainAiDrafts({ standards: '', scoring: '', records: '' });
     setChattingDomainAi(null);
@@ -271,7 +281,12 @@ export function useDomainController() {
     try {
       const promptRes = await criteriaApi.getAiPrompts(sub.year, sub.semester, sub.grade, sub.subject, domainName);
       const savedPrompts = promptsToRecord(promptRes.data as AiPromptRow[]);
-      setSubjectDomainsMetaPrompt(savedPrompts.subject_domains || '');
+      if (selectionRevision.current === revision && domainName === SUBJECT_COMPREHENSIVE_DOMAIN) {
+        const savedChat = savedPrompts[SUBJECT_DOMAINS_CHAT_KEY];
+        const legacyPrompt = savedPrompts.subject_domains?.trim();
+        setSubjectDomainsChat(savedChat ? parseSavedDomainAiChat(savedChat)
+          : legacyPrompt ? [{ role: 'user', content: legacyPrompt }] : []);
+      }
       setStandardsMetaPrompt(savedPrompts.standards || '');
       setEvalMetaPrompts(Object.fromEntries(
         Object.entries(savedPrompts)
@@ -289,7 +304,6 @@ export function useDomainController() {
         records: parseSavedDomainAiChat(savedPrompts[domainAiChatPromptKey('records')]),
       });
     } catch {
-      setSubjectDomainsMetaPrompt('');
       setStandardsMetaPrompt('');
       setEvalMetaPrompts({});
       setCommentsMetaPrompts({});
@@ -310,7 +324,10 @@ export function useDomainController() {
     setCommentsChecked(new Set());
     const written = sub.writtenDomains?.some(item => item.name === domain);
     setActiveTab(written ? 'written-items' : 'standards');
-    if (written) setIsDirty(false);
+    if (written) {
+      selectionRevision.current++;
+      setIsDirty(false);
+    }
     else loadCriteria(sub, domain, isCustom);
     localStorage.setItem(DOMAIN_SELECTION_KEY, JSON.stringify(domainSelectionPayload(sub, domain)));
   }, [loadCriteria]);
@@ -323,10 +340,25 @@ export function useDomainController() {
     setCommentsChecked(new Set());
     setAllSubjectDomains([]);
     setActiveTab(tab);
-    loadCriteria(sub, SUBJECT_COMPREHENSIVE_DOMAIN, true);
-    const dr = await criteriaApi.getSubjectDomains(sub.year, sub.semester, sub.grade, sub.subject);
-    setAllSubjectDomains(dr.data);
+    setSubjectDomainsStatus('loading');
+    const criteria = loadCriteria(sub, SUBJECT_COMPREHENSIVE_DOMAIN, true);
+    const revision = selectionRevision.current;
     localStorage.setItem(DOMAIN_SELECTION_KEY, JSON.stringify(domainSelectionPayload(sub, null)));
+    try {
+      const [, domains] = await Promise.all([
+        criteria,
+        criteriaApi.getSubjectDomains(sub.year, sub.semester, sub.grade, sub.subject),
+      ]);
+      if (selectionRevision.current === revision) {
+        setAllSubjectDomains(domains.data);
+        setSubjectDomainsStatus('ready');
+      }
+    } catch {
+      if (selectionRevision.current === revision) {
+        setSubjectDomainsStatus('error');
+        alert('과목의 반영비율과 평가 영역을 불러오지 못했습니다.');
+      }
+    }
   }, [loadCriteria]);
 
   async function reloadAndSelectSubject(target: Pick<SubjectItem, 'year' | 'semester' | 'grade' | 'subject'>) {
@@ -386,7 +418,7 @@ export function useDomainController() {
   }, [subjects, handleSelectDomain, handleSelectSubject]);
 
   const handleSave = async (): Promise<boolean> => {
-    if (!selectedSubject) return false;
+    if (!selectedSubject || (!selectedDomain && subjectDomainsStatus !== 'ready')) return false;
     if (!hasSaveChanges(isDirty)) return false;
     if (activeTab === 'assignment') {
       setSaving(true);
@@ -451,7 +483,10 @@ export function useDomainController() {
       );
 
       const aiPromptRows = compactPromptRows([
-        ...(!selectedDomain ? [{ prompt_key: 'subject_domains', prompt: subjectDomainsMetaPrompt }] : []),
+        ...(!selectedDomain ? [
+          { prompt_key: 'subject_domains', prompt: messagesToPrompt(subjectDomainsChat, '') },
+          { prompt_key: SUBJECT_DOMAINS_CHAT_KEY, prompt: JSON.stringify(subjectDomainsChat) },
+        ] : []),
         ...(selectedDomain ? [{ prompt_key: 'standards', prompt: standardsMetaPrompt }] : []),
         ...(selectedDomain ? Object.entries(evalMetaPrompts).map(([key, prompt]) => ({
           prompt_key: Number(key) === -1 ? 'eval_items' : `eval_item:${key}`,
@@ -496,6 +531,7 @@ export function useDomainController() {
   };
 
   const clearDomainSelection = () => {
+    selectionRevision.current++;
     setSelectedSubject(null);
     setSelectedDomain(null);
     setAllSubjectDomains([]);
@@ -665,7 +701,24 @@ export function useDomainController() {
     setIsDirty(true);
   };
   const removeSubjectDomainRow = (idx: number) => {
+    const row = allSubjectDomains[idx];
+    if (!row || isLockedSubjectDomainRow(row)) return;
     setAllSubjectDomains(prev => prev.filter((row, i) => i !== idx || isLockedSubjectDomainRow(row)));
+    setIsDirty(true);
+  };
+  const moveSubjectDomainRow = (from: number, to: number) => {
+    const canMove = (rows: SubjectDomainRow[]) => from !== to && rows[from] && rows[to]
+      && !isLockedSubjectDomainRow(rows[from]) && !isLockedSubjectDomainRow(rows[to]);
+    if (!canMove(allSubjectDomains)) return;
+    setAllSubjectDomains(prev => {
+      if (!canMove(prev)) return prev;
+      const editable = prev.filter(row => !isLockedSubjectDomainRow(row));
+      const target = editable.indexOf(prev[to]);
+      const [moved] = editable.splice(editable.indexOf(prev[from]), 1);
+      editable.splice(target, 0, moved);
+      let index = 0;
+      return prev.map(row => isLockedSubjectDomainRow(row) ? row : editable[index++]);
+    });
     setIsDirty(true);
   };
 
@@ -730,6 +783,7 @@ export function useDomainController() {
     outputSchema,
     onGenerated,
     emptyMessage,
+    isCurrent,
   }: {
     title: string;
     errorMessage: string;
@@ -739,6 +793,7 @@ export function useDomainController() {
     outputSchema: Record<string, unknown>;
     onGenerated: (items: T[]) => void;
     emptyMessage?: string;
+    isCurrent?: () => boolean;
   }) => {
     await runAiAction({
       title,
@@ -746,6 +801,7 @@ export function useDomainController() {
       setLoading,
     }, async ({ signal }) => {
       const res = await aiApi.generatePrompt({ prompt, systemPrompt, outputSchema }, signal);
+      if (isCurrent && !isCurrent()) return;
       const parsed = parseFirstJson<{ items?: T[] }>(res.data.result, 'object');
       const items = parsed.items;
       if (!Array.isArray(items)) throw new Error('AI 응답의 items가 배열이 아닙니다.');
@@ -866,16 +922,61 @@ export function useDomainController() {
     setIsDirty(true);
   };
 
+  const subjectDomainsContext = () => JSON.stringify(allSubjectDomains.map(row => ({
+    eval_type: row.eval_type,
+    name: row.name,
+    reflected: row.reflected,
+    ratio: row.ratio,
+    max_score: row.max_score,
+    locked: !!row.source_filename,
+  })));
+
+  const handleSubjectDomainsChatSend = async () => {
+    const content = subjectDomainsDraft.trim();
+    if (!selectedSubject || !content || chattingSubjectDomains || generatingSubjectDomains || subjectDomainsStatus !== 'ready') return;
+    const revision = selectionRevision.current;
+    const messages: AiChatMessage[] = [...subjectDomainsChat, { role: 'user', content }];
+    setSubjectDomainsChat(messages);
+    setSubjectDomainsDraft('');
+    setChattingSubjectDomains(true);
+    setIsDirty(true);
+    try {
+      const prompt = [
+        `과목: ${selectedSubject.subject}`,
+        subjectHasUploadedFile ? '원본 영역은 수정할 수 없으며 기록 영역만 추가할 수 있습니다.' : '지필·수행 영역의 반영비율 합계는 100%입니다.',
+        `현재 영역: ${subjectDomainsContext()}`,
+        messagesToPrompt(messages, ''),
+      ].join('\n\n');
+      const systemPrompt = '당신은 과목의 평가 영역과 반영비율 설계를 돕는 교육 AI입니다. 사용자의 요청을 구체화하고 조건이 부족하면 짧게 확인 질문을 하세요. 반영 버튼을 누르면 영역을 구성하므로 지금은 대화로만 응답하세요.';
+      const { data } = await aiApi.generatePrompt({ prompt, systemPrompt });
+      if (selectionRevision.current !== revision) return;
+      const reply = String(data.result || '').trim();
+      if (reply) {
+        setSubjectDomainsChat([...messages, { role: 'assistant', content: reply }]);
+        setIsDirty(true);
+      }
+    } catch (error: unknown) {
+      if (selectionRevision.current === revision) {
+        const message = (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
+        alert(message || '평가 영역 채팅 응답을 생성하지 못했습니다.');
+      }
+    } finally {
+      if (selectionRevision.current === revision) setChattingSubjectDomains(false);
+    }
+  };
+
+  const clearSubjectDomainsChat = () => {
+    setSubjectDomainsChat([]);
+    setSubjectDomainsDraft('');
+    setIsDirty(true);
+  };
+
   const handleGenerateSubjectDomains = async () => {
-    if (!selectedSubject) return;
-    const existingRows = allSubjectDomains.map(row => ({
-      eval_type: row.eval_type,
-      name: row.name,
-      reflected: row.reflected,
-      ratio: row.ratio,
-      max_score: row.max_score,
-      locked: !!row.source_filename,
-    }));
+    if (!selectedSubject || chattingSubjectDomains || generatingSubjectDomains || subjectDomainsStatus !== 'ready') return;
+    const revision = selectionRevision.current;
+    const isCurrent = () => selectionRevision.current === revision;
+    const draft = subjectDomainsDraft.trim();
+    const messages: AiChatMessage[] = draft ? [...subjectDomainsChat, { role: 'user', content: draft }] : subjectDomainsChat;
     const standardsContext = achievementStandards.length > 0
       ? Array.from(
         new Map(achievementStandards.map((s: any) => [s.code, s])).values()
@@ -888,14 +989,15 @@ export function useDomainController() {
     const prompt = [
       `과목: ${selectedSubject.subject}`,
       subjectHasUploadedFile ? '조건: 파일 업로드 과목이므로 새 행은 기록 영역만 가능' : '조건: 지필/수행 반영비율 합계는 100',
+      '사용자가 변경을 요청하지 않은 편집 가능 영역은 유지하고, 반영 후 남길 편집 가능 영역 전체를 반환하세요.',
       standardsContext ? `과목 성취기준:\n${standardsContext}` : '',
-      subjectDomainsMetaPrompt.trim() ? `추가 요청: ${subjectDomainsMetaPrompt.trim()}` : '',
-      `현재 행: ${JSON.stringify(existingRows)}`,
+      messages.length > 0 ? `대화와 추가 요청:\n${messagesToPrompt(messages, '')}` : '',
+      `현재 영역: ${subjectDomainsContext()}`,
     ].filter(Boolean).join('\n');
-    await runAiJsonArrayGeneration<any>({
+    await runAiJsonArrayGeneration<SubjectDomainRow>({
       title: '반영비율/만점관리 생성 중',
       errorMessage: '반영비율/만점관리 생성에 실패했습니다.',
-      setLoading: setGeneratingSubjectDomains,
+      setLoading: (loading) => { if (isCurrent()) setGeneratingSubjectDomains(loading); },
       prompt,
       systemPrompt,
       outputSchema: {
@@ -920,24 +1022,29 @@ export function useDomainController() {
         required: ['items'],
         additionalProperties: false,
       },
-      emptyMessage: '생성된 행이 없습니다.',
+      emptyMessage: '반영할 평가 영역이 없습니다.',
+      isCurrent,
       onGenerated: (parsed) => {
-      const generated = parsed
-        .filter((row: any) => row && row.name)
-        .map((row: any, idx: number) => normalizeSubjectDomainRow({
-          id: `ai-${Date.now()}-${idx}`,
-          eval_type: subjectHasUploadedFile ? '기록' : (['지필', '수행', '기록'].includes(row.eval_type) ? row.eval_type : '수행'),
-          name: String(row.name || ''),
-          reflected: row.eval_type === '기록' || subjectHasUploadedFile ? 'X' : 'O',
-          ratio: Number(row.ratio) || 0,
-          max_score: Number(row.max_score) || 0,
-          source_filename: '',
-        }));
-      if (generated.length === 0) return alert('생성된 행이 없습니다.');
-      setAllSubjectDomains(prev => [
-        ...prev.filter(row => isLockedSubjectDomainRow(row)),
-        ...generated,
-      ]);
+        const generated = parsed
+          .filter(row => row?.name)
+          .map((row, index) => normalizeSubjectDomainRow({
+            id: `ai-${Date.now()}-${index}`,
+            eval_type: subjectHasUploadedFile ? '기록' : (['지필', '수행', '기록'].includes(row.eval_type) ? row.eval_type : '수행'),
+            name: String(row.name),
+            reflected: row.eval_type === '기록' || subjectHasUploadedFile ? 'X' : 'O',
+            ratio: Number(row.ratio) || 0,
+            max_score: Number(row.max_score) || 0,
+            source_filename: '',
+          }));
+        if (generated.length === 0) return alert('반영할 평가 영역이 없습니다.');
+        setAllSubjectDomains(prev => [
+          ...prev.filter(row => isLockedSubjectDomainRow(row)),
+          ...generated,
+        ]);
+        if (draft) {
+          setSubjectDomainsChat(messages);
+          setSubjectDomainsDraft('');
+        }
       },
     });
   };
@@ -1345,8 +1452,13 @@ export function useDomainController() {
     saving,
     handleSave,
     handleDomainsUpload: domainsUpload.handleUpload,
-    subjectDomainsMetaPrompt,
-    setSubjectDomainsMetaPrompt,
+    subjectDomainsChat,
+    subjectDomainsDraft,
+    setSubjectDomainsDraft,
+    chattingSubjectDomains,
+    subjectDomainsStatus,
+    handleSubjectDomainsChatSend,
+    clearSubjectDomainsChat,
     generatingSubjectDomains,
     handleGenerateSubjectDomains,
     subjectAssessmentRatioError,
@@ -1356,6 +1468,7 @@ export function useDomainController() {
     isLockedSubjectDomainRow,
     updateSubjectDomainRow,
     removeSubjectDomainRow,
+    moveSubjectDomainRow,
     addSubjectDomainRow,
     achievementStandards,
     standardsMetaPrompt,

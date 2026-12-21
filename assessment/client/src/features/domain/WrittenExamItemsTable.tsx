@@ -67,7 +67,7 @@ export function WrittenExamItemsTable({ rows, standards, disabled, onRowsChange 
   }
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-gray-50/70">
-    <ToolbarOverflow className="px-2 py-1.5 text-sm" actionsStart={0} controls={[
+    <ToolbarOverflow className="px-2 py-1.5 text-sm" alignEnd controls={[
       <button key="delete" type="button" className="btn-secondary text-red-700 disabled:opacity-50" disabled={disabled || selected.size === 0}
         onClick={() => {
           onRowsChange(rows.filter(row => !selected.has(row.row)));

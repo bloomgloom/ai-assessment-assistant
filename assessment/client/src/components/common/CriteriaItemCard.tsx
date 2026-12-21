@@ -1,6 +1,7 @@
 import { DragEvent, ReactNode } from 'react';
 import { GripVertical, Trash2 } from 'lucide-react';
 import { StableTextarea } from './StableTextarea';
+import { Tooltip } from './Tooltip';
 
 interface CriteriaItemCardProps {
   checked: boolean;
@@ -42,7 +43,7 @@ export function CriteriaItemCard({
   resultPlaceholder,
   resultLabel,
   score,
-  scoreLabel = '배점:',
+  scoreLabel = '배점',
   draggable,
   onCheckedChange,
   onTitleChange,
@@ -63,7 +64,7 @@ export function CriteriaItemCard({
 }: CriteriaItemCardProps) {
   return (
     <div
-      className={`bg-white border rounded-lg p-4 shadow-sm transition-all ${
+      className={`rounded-lg border bg-white p-4 transition-colors ${
         dragActive
           ? 'border-blue-300 opacity-50'
           : dragOver
@@ -75,18 +76,19 @@ export function CriteriaItemCard({
       onDragOver={onDragOver}
       onDrop={onDrop}
     >
-      <div className="flex gap-3 items-center mb-3">
+      <div className="mb-3 flex items-end gap-2.5">
         {showCheckbox && (
           <input
             type="checkbox"
-            className="w-4 h-4 shrink-0 accent-blue-500"
+            aria-label={`${title || '평가 항목'} 선택`}
+            className="mb-2.5 h-4 w-4 shrink-0 accent-blue-500"
             checked={checked}
             onChange={e => onCheckedChange(e.target.checked)}
           />
         )}
         {draggable && (
           <div
-            className="shrink-0 cursor-grab rounded p-1 text-gray-300 hover:bg-gray-100 hover:text-gray-500 active:cursor-grabbing"
+            className="mb-1 shrink-0 cursor-grab rounded p-1.5 text-gray-500 hover:bg-gray-100 active:cursor-grabbing"
             draggable
             onDragStart={onDragStart}
             onDragEnd={onDragEnd}
@@ -95,35 +97,34 @@ export function CriteriaItemCard({
             <GripVertical size={16} />
           </div>
         )}
-        <input
-          className="input flex-1 text-sm font-medium"
-          placeholder={titlePlaceholder}
-          value={title}
-          onChange={e => onTitleChange(e.target.value)}
-        />
+        <label className="min-w-0 flex-1 space-y-1.5 text-xs font-medium text-gray-600">
+          항목명
+          <input className="input h-9 px-2 py-0 text-sm font-medium" placeholder={titlePlaceholder}
+            value={title} onChange={e => onTitleChange(e.target.value)} />
+        </label>
         {score !== undefined && onScoreChange && (
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-sm text-gray-600">{scoreLabel}</span>
+          <label className="w-16 shrink-0 space-y-1.5 text-center text-xs font-medium text-gray-600">
+            {scoreLabel}
             <input
-              className="input w-16 text-sm text-center"
+              className="input h-9 px-2 py-0 text-center text-sm"
               type="number"
               placeholder="2"
               value={score}
               onChange={e => onScoreChange(e.target.value)}
             />
-          </div>
+          </label>
         )}
         {extraHeader}
-        <button
-          className="p-1.5 hover:bg-red-50 text-red-400 rounded transition-colors shrink-0"
-          onClick={onRemove}
-        >
-          <Trash2 size={15} />
-        </button>
+        <Tooltip content="항목 삭제" align="end" className="mb-1 shrink-0">
+          <button type="button" aria-label={`${title || '항목'} 삭제`}
+            className="rounded p-1.5 text-red-600 transition-colors hover:bg-red-50" onClick={onRemove}>
+            <Trash2 size={15} aria-hidden="true" />
+          </button>
+        </Tooltip>
       </div>
       <div className="flex gap-3 items-start">
         {showInstruction && (
-          <div className="flex-1 flex flex-col gap-1">
+          <label className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="text-xs text-gray-500 font-medium">지시 사항</span>
             <StableTextarea
               className="textarea w-full text-sm leading-relaxed resize-y"
@@ -133,9 +134,9 @@ export function CriteriaItemCard({
               onChange={e => onInstructionChange(e.target.value)}
               disabled={instructionDisabled}
             />
-          </div>
+          </label>
         )}
-        <div className="flex-1 flex flex-col gap-1">
+        <label className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="text-xs text-gray-500 font-medium">{resultLabel}</span>
           <StableTextarea
             className="textarea w-full text-sm leading-relaxed resize-y"
@@ -144,7 +145,7 @@ export function CriteriaItemCard({
             value={result}
             onChange={e => onResultChange(e.target.value)}
           />
-        </div>
+        </label>
       </div>
     </div>
   );

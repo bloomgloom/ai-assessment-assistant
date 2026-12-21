@@ -1,7 +1,6 @@
-import { Dispatch, DragEvent, ReactNode, RefObject, SetStateAction, useEffect, useState } from 'react';
+import { ComponentProps, Dispatch, DragEvent, ReactNode, RefObject, SetStateAction, useEffect, useState } from 'react';
 import MarkdownIt from 'markdown-it';
-import { AlertCircle, ClipboardCheck, Download, Edit3, ExternalLink, Eye, FileText, Link2, Loader2, Plus, RefreshCw, Save, Trash2, Upload, X } from 'lucide-react';
-import { AiGenerateBox } from '../../components/common/AiGenerateBox';
+import { ClipboardCheck, Download, Edit3, ExternalLink, Eye, FileText, Link2, Loader2, Plus, RefreshCw, Save, Trash2, Upload, X } from 'lucide-react';
 import { CriteriaItemCard } from '../../components/common/CriteriaItemCard';
 import { StableTextarea } from '../../components/common/StableTextarea';
 import { assignmentConfigsApi } from '../../lib/api';
@@ -9,26 +8,16 @@ import { downloadUrl, filesToInputChangeEvent, hasDesktopFileDialogs, openFiles,
 import { openArtifactPreview } from '../../lib/artifactPreview';
 import { CriteriaEditorPanel as DomainCriteriaPanel, CriteriaEditorPromptView as DomainCriteriaPromptView, CriteriaEditorSplit as DomainCriteriaSplit } from '../../components/common/CriteriaEditorPanel';
 import LessonPlansPage, { LessonTab } from '../../pages/LessonPlansPage';
-import { AiChatMessage, AssignmentClassSnapshot, AssignmentConfig, AssignmentResource, AssignmentRunDetail, AssignmentRunStudent, AssignmentRunSubmission, AssignmentRunSummary, EvalItem, CommentsItem, StandardRef, SubjectDomainRow, SubjectItem } from './types';
+import { AiChatMessage, AssignmentClassSnapshot, AssignmentConfig, AssignmentResource, AssignmentRunDetail, AssignmentRunStudent, AssignmentRunSubmission, AssignmentRunSummary, EvalItem, CommentsItem, StandardRef, SubjectItem } from './types';
 import { DomainTab } from './constants';
+import { SubjectDomainsPanel } from './SubjectDomainsPanel';
 
 interface DomainContentProps {
   selectedSubject: SubjectItem | null;
   selectedDomain: string | null;
   activeTab: DomainTab;
   isCustomDomain: boolean;
-  subjectDomainsMetaPrompt: string;
-  setSubjectDomainsMetaPrompt: (value: string) => void;
-  generatingSubjectDomains: boolean;
-  handleGenerateSubjectDomains: () => void;
-  subjectAssessmentRatioError: string | null;
-  subjectAssessmentRatioInvalid: boolean;
-  allSubjectDomains: SubjectDomainRow[];
-  subjectHasUploadedFile: boolean;
-  isLockedSubjectDomainRow: (row: SubjectDomainRow) => boolean;
-  updateSubjectDomainRow: (idx: number, patch: Partial<SubjectDomainRow>) => void;
-  removeSubjectDomainRow: (idx: number) => void;
-  addSubjectDomainRow: () => void;
+  subjectDomains: ComponentProps<typeof SubjectDomainsPanel>;
   achievementStandards: any[];
   standardsMetaPrompt: string;
   setStandardsMetaPrompt: (value: string) => void;
@@ -250,18 +239,7 @@ export function DomainContent({
   selectedDomain,
   activeTab,
   isCustomDomain,
-  subjectDomainsMetaPrompt,
-  setSubjectDomainsMetaPrompt,
-  generatingSubjectDomains,
-  handleGenerateSubjectDomains,
-  subjectAssessmentRatioError,
-  subjectAssessmentRatioInvalid,
-  allSubjectDomains,
-  subjectHasUploadedFile,
-  isLockedSubjectDomainRow,
-  updateSubjectDomainRow,
-  removeSubjectDomainRow,
-  addSubjectDomainRow,
+  subjectDomains,
   achievementStandards,
   standardsMetaPrompt,
   setStandardsMetaPrompt,
@@ -461,6 +439,14 @@ export function DomainContent({
     return <LessonPlansPage embeddedSubject={selectedSubject} embeddedTab={embeddedLessonTab} />;
   }
 
+  if (!selectedDomain && activeTab === 'ratio') {
+    return <section className="min-h-0 flex-1 overflow-x-auto px-6 py-6">
+      <div className="h-full min-w-[540px]">
+        <SubjectDomainsPanel {...subjectDomains} />
+      </div>
+    </section>;
+  }
+
   const useFullHeightCriteriaLayout = selectedDomain
     ? ['standards', 'scoring', 'records'].includes(activeTab)
     : activeTab === 'comments';
@@ -468,154 +454,6 @@ export function DomainContent({
   return (
     <div className={`flex-1 min-h-0 px-6 pt-6 ${useFullHeightCriteriaLayout ? 'overflow-hidden pb-6' : 'overflow-auto pb-32 scrollbar-stable'}`}>
       <div className={`min-w-[760px] ${useFullHeightCriteriaLayout ? 'h-full min-h-0' : 'space-y-8'}`}>
-      {!selectedDomain && activeTab === 'ratio' && (
-        <Section>
-          <div className="mb-4">
-            <AiGenerateBox
-              label="평가 영역 자동 생성"
-              buttonLabel="생성"
-              placeholder="반영비율/만점관리 생성을 위한 지시사항을 입력하세요. (예: 수행평가 2개와 기록 영역 1개로 구성)"
-              value={subjectDomainsMetaPrompt}
-              onChange={(value) => {
-                setSubjectDomainsMetaPrompt(value);
-                setIsDirty(true);
-              }}
-              onGenerate={handleGenerateSubjectDomains}
-              generating={generatingSubjectDomains}
-              disabled={!aiEnabled}
-            />
-          </div>
-          <div className="overflow-auto rounded-lg border border-gray-200 bg-white scrollbar-stable">
-            <div className={`flex h-8 items-center gap-1.5 border-b px-3 text-xs transition-colors ${subjectAssessmentRatioError ? 'border-red-200 bg-red-50 text-red-700' : 'border-gray-100 bg-gray-50 text-transparent'}`}>
-              {subjectAssessmentRatioError && <AlertCircle size={12} className="shrink-0" />}
-              <span>{subjectAssessmentRatioError || '반영비율 합계 정상'}</span>
-            </div>
-            <table className="min-w-[900px] w-full text-xs">
-              <thead className="bg-gray-50/50">
-                <tr className="border-b border-gray-100">
-                  <th className="px-3 py-2 text-left font-medium text-gray-500 w-28">평가종류</th>
-                  <th className="px-3 py-2 text-left font-medium text-gray-500">영역명</th>
-                  <th className="px-3 py-2 text-center font-medium text-gray-500 w-28">학기말반영</th>
-                  <th className={`px-3 py-2 text-center font-medium w-28 ${subjectAssessmentRatioInvalid ? 'bg-red-50 text-red-700' : 'text-gray-500'}`}>반영비율</th>
-                  <th className="px-3 py-2 text-center font-medium text-gray-500 w-28">만점</th>
-                  <th className="px-3 py-2 w-10" />
-                </tr>
-              </thead>
-              <tbody>
-                {allSubjectDomains.map((row, i) => {
-                  const locked = isLockedSubjectDomainRow(row);
-                  const recordType = row.eval_type === '기록';
-                  const ratioInvalid = subjectAssessmentRatioInvalid && (row.eval_type === '지필' || row.eval_type === '수행');
-                  const inputClass = `input h-8 px-2 py-0 text-xs ${locked ? 'bg-gray-100 text-gray-400 cursor-not-allowed' : ''}`;
-                  return (
-                    <tr key={row.id ?? i} className={`border-b border-gray-100 last:border-0 ${locked ? 'text-gray-400' : ''}`}>
-                      <td className="px-2 py-1.5">
-                        <select
-                          className={inputClass}
-                          value={row.eval_type || (subjectHasUploadedFile ? '기록' : '수행')}
-                          onChange={(e) => updateSubjectDomainRow(i, {
-                            eval_type: e.target.value,
-                            reflected: e.target.value === '기록' ? 'X' : 'O',
-                          })}
-                          disabled={locked}
-                        >
-                          {locked ? (
-                            <option value={row.eval_type}>{row.eval_type}</option>
-                          ) : subjectHasUploadedFile ? (
-                            <option value="기록">기록</option>
-                          ) : (
-                            <>
-                              <option value="지필">지필</option>
-                              <option value="수행">수행</option>
-                              <option value="기록">기록</option>
-                            </>
-                          )}
-                        </select>
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <input
-                          className={`${inputClass} w-full`}
-                          value={row.name || ''}
-                          onChange={(e) => updateSubjectDomainRow(i, { name: e.target.value })}
-                          disabled={locked}
-                        />
-                      </td>
-                      <td className="px-2 py-1.5">
-                        {recordType ? (
-                          <div className="flex h-8 items-center justify-center rounded border border-gray-200 bg-gray-100 px-2 text-xs font-medium text-gray-400">
-                            X
-                          </div>
-                        ) : (
-                          <div className={`flex h-8 items-center justify-center rounded border px-2 text-xs font-medium ${locked ? 'border-gray-200 bg-gray-100 text-gray-400' : 'border-gray-200 bg-gray-50 text-gray-600'}`}>
-                            O
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-2 py-1.5">
-                        {recordType ? (
-                          <div className="flex h-8 items-center justify-center rounded border border-gray-200 bg-gray-100 px-2 text-xs font-medium text-gray-400">
-                            -
-                          </div>
-                        ) : (
-                          <input
-                            className={`${inputClass} text-center ${ratioInvalid ? 'border-red-300 bg-red-50 text-red-700 focus:ring-red-200' : ''}`}
-                            type="number"
-                            min="0"
-                            value={row.ratio ?? 0}
-                            onChange={(e) => updateSubjectDomainRow(i, { ratio: e.target.value })}
-                            disabled={locked}
-                          />
-                        )}
-                      </td>
-                      <td className="px-2 py-1.5">
-                        {recordType ? (
-                          <div className="flex h-8 items-center justify-center rounded border border-gray-200 bg-gray-100 px-2 text-xs font-medium text-gray-400">
-                            -
-                          </div>
-                        ) : (
-                          <input
-                            className={`${inputClass} text-center`}
-                            type="number"
-                            min="0"
-                            value={row.max_score ?? 0}
-                            onChange={(e) => updateSubjectDomainRow(i, { max_score: e.target.value })}
-                            disabled={locked}
-                          />
-                        )}
-                      </td>
-                      <td className="px-2 py-1.5 text-center">
-                        {!locked && (
-                          <button
-                            className="p-1 hover:bg-red-50 text-red-400 rounded"
-                            onClick={() => removeSubjectDomainRow(i)}
-                            title="행 삭제"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-                {allSubjectDomains.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-gray-400">
-                      반영비율/만점관리 데이터가 없습니다.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-            <button
-              className="flex w-full items-center justify-center gap-1.5 border-t border-dashed border-gray-200 py-2 text-xs text-blue-600 hover:bg-blue-50"
-              onClick={addSubjectDomainRow}
-            >
-              <Plus size={13} /> 행 추가
-            </button>
-          </div>
-        </Section>
-      )}
-
       {selectedDomain && activeTab === 'standards' && (
         <Section className="h-full min-h-0">
           <DomainCriteriaPanel
@@ -648,7 +486,7 @@ export function DomainContent({
               children: standardRefs.map((ref, idx) => {
                   const codes = uniqueCodesForDomain(ref.domain_name_ref);
                   return (
-                    <div key={idx} className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-2">
+                    <div key={idx} className="space-y-2 rounded-lg border border-gray-200 bg-white p-3">
                       <div className="flex items-center gap-2">
                         <select
                           className="input text-xs flex-[3] min-w-0"
@@ -671,15 +509,17 @@ export function DomainContent({
                           })}
                         </select>
                         <button
-                          className="p-1 hover:bg-red-100 text-red-400 rounded shrink-0"
+                          type="button"
+                          aria-label="성취 기준 항목 삭제"
+                          className="shrink-0 rounded p-1.5 text-red-600 hover:bg-red-50"
                           onClick={() => removeStandardRef(idx)}
                         >
                           <Trash2 size={13} />
                         </button>
                       </div>
                       {ref.content && (
-                        <p className="text-xs text-gray-600 leading-relaxed bg-white rounded p-2 border border-amber-100">
-                          <span className="font-mono text-blue-600 mr-1.5">{ref.code}</span>
+                        <p className="rounded border border-gray-200 bg-gray-50 p-2 text-sm leading-relaxed text-gray-700">
+                          <span className="mr-1.5 font-mono font-medium">{ref.code}</span>
                           {ref.content.replace(ref.code, '').trim()}
                         </p>
                       )}
@@ -699,15 +539,15 @@ export function DomainContent({
               if (formulaIdx < 0) return null;
               const formulaItem = evalItems[formulaIdx];
               return (
-                <div className={`space-y-3 rounded-lg border p-4 shadow-sm ${isScoreMismatch ? 'bg-red-50 border-red-300' : 'bg-blue-50 border-blue-200'}`}>
-                  <div className="flex h-9 items-center gap-3">
-                    <div className={`w-24 text-sm font-semibold ${isScoreMismatch ? 'text-red-800' : 'text-blue-800'}`}>공통</div>
-                    <div className={`text-sm flex-1 font-medium ${isScoreMismatch ? 'text-red-700' : 'text-blue-700'}`}>
+                <div className="criteria-common-card space-y-3 rounded-lg border p-4">
+                  <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
+                    <div className="criteria-common-title text-sm font-semibold">공통</div>
+                    <div className="flex-1 text-sm font-medium text-gray-700">
                       만점 {currentMaxScore}점
-                      {isScoreMismatch && <span className="ml-2 font-bold">(합계 {calculatedScore}점)</span>}
+                      {isScoreMismatch && <span className="ml-2 font-semibold text-red-700">(합계 {calculatedScore}점)</span>}
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className={`text-sm font-medium ${isScoreMismatch ? 'text-red-800' : 'text-blue-800'}`}>기본점수:</span>
+                    <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+                      기본점수
                       <input
                         className="input w-20 text-sm text-center"
                         type="number"
@@ -715,7 +555,7 @@ export function DomainContent({
                         value={formulaItem.score}
                         onChange={e => updateEvalItem(formulaIdx, 'score', e.target.value)}
                       />
-                    </div>
+                    </label>
                   </div>
                   <StableTextarea
                     className="textarea min-h-[86px] w-full resize-y bg-white text-sm leading-relaxed"
@@ -805,9 +645,9 @@ export function DomainContent({
               if (commonIdx < 0) return null;
               const commonItem = commentsItems[commonIdx];
               return (
-                <div className="space-y-3 rounded-lg border border-purple-200 bg-purple-50 p-4 shadow-sm">
-                  <div className="flex h-9 items-center gap-3">
-                    <div className="w-24 text-sm font-semibold text-purple-800">공통</div>
+                <div className="criteria-common-card space-y-3 rounded-lg border p-4">
+                  <div className="flex min-h-9 items-center">
+                    <div className="criteria-common-title text-sm font-semibold">공통</div>
                   </div>
                   <StableTextarea
                     className="textarea min-h-[96px] w-full resize-y bg-white text-sm leading-relaxed"
@@ -909,9 +749,9 @@ export function DomainContent({
               />
             )}
             right={(
-              <div className="flex h-full min-h-0 min-w-0 flex-col rounded-lg border border-purple-200 bg-purple-50 p-4 shadow-sm">
+              <div className="criteria-common-card flex h-full min-h-0 min-w-0 flex-col rounded-lg border p-4">
                 <div className="mb-3 flex h-9 shrink-0 items-center gap-3">
-                  <div className="w-24 text-sm font-semibold text-purple-800">공통</div>
+                  <div className="criteria-common-title text-sm font-semibold">공통</div>
                 </div>
                 <StableTextarea
                   className="textarea min-h-0 flex-1 resize-none bg-white text-sm leading-relaxed"

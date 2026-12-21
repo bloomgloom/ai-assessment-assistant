@@ -126,6 +126,7 @@ export function useSettingsController() {
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [saved, setSaved] = useState(false);
   const [savedSettingsSignature, setSavedSettingsSignature] = useState('');
+  const [savedAssignmentLimit, setSavedAssignmentLimit] = useState<number | null>(null);
   const [testedSignature, setTestedSignature] = useState('');
   const [resetting, setResetting] = useState(false);
   const [resetConfirm, setResetConfirm] = useState(false);
@@ -173,6 +174,7 @@ export function useSettingsController() {
       };
       setSettings(loadedSettings);
       setSavedSettingsSignature(settingsSaveSignature(loadedSettings));
+      setSavedAssignmentLimit(loadedSettings.assignmentUploadApprovalMb);
     });
   }, []);
 
@@ -260,6 +262,9 @@ export function useSettingsController() {
       loggingEnabled: _loggingEnabled,
       artifactStripIntroBlocks: _artifactStripIntroBlocks,
       pdfRedactionTopCm: _pdfRedactionTopCm,
+      assignmentTeacherPasswordSet: _assignmentTeacherPasswordSet,
+      assignmentUploadApprovalMb: _assignmentUploadApprovalMb,
+      storage: _storage,
       ...saveButtonSettings
     } = withCurrentProviderSettings(value);
     return JSON.stringify(saveButtonSettings);
@@ -283,6 +288,8 @@ export function useSettingsController() {
 
   const currentConnectionSignature = getConnectionSignature(withCurrentProviderSettings(settings));
   const canSave = !settings.aiEnabled || testedSignature === currentConnectionSignature;
+  const hasSettingsChanges = !!savedSettingsSignature && settingsSaveSignature(withCurrentProviderSettings(settings)) !== savedSettingsSignature;
+  const hasAssignmentLimitChanges = savedAssignmentLimit !== null && settings.assignmentUploadApprovalMb !== savedAssignmentLimit;
 
   const updateSettings = (updater: SetStateAction<SettingsState>) => {
     setTestResult(null);
@@ -640,6 +647,7 @@ export function useSettingsController() {
     const normalized = Math.max(1, Math.floor(Number(value) || 50));
     await settingsApi.update({ assignmentUploadApprovalMb: normalized });
     setSettings((s) => ({ ...s, assignmentUploadApprovalMb: normalized }));
+    setSavedAssignmentLimit(normalized);
     return true;
   };
 
@@ -667,6 +675,8 @@ export function useSettingsController() {
     fetchingModels,
     modelFetchError,
     canSave,
+    hasSettingsChanges,
+    hasAssignmentLimitChanges,
     handleProviderChange,
     handleFetchCompatibleModels,
     handleSave,

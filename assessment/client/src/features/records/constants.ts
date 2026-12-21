@@ -1,8 +1,6 @@
 export const RECORDS_GUIDE_KEY = 'hideRecordsGuide.v2';
-export const RECORDS_TREE_COLLAPSED_KEY = 'recordsTreeCollapsed';
 export const RECORDS_TREE_OPEN_STATES_KEY = 'recordsTreeOpenStates';
 export const RECORDS_LAST_CLASS_KEY = 'recordsPage_lastClassId';
-export const ACTIVITY_TREE_COLLAPSED_KEY = 'activityTreeCollapsed';
 export const ACTIVITY_TREE_OPEN_STATES_KEY = 'activityTreeOpenStates';
 export const ACTIVITY_LAST_CLASS_KEY = 'activityPage_lastClassId';
 export const RECORDS_VIEW_PREFS_PREFIX = 'recordsPage_viewPrefs';
@@ -13,7 +11,7 @@ export const isWrittenExamFilter = (value: string) => value.startsWith(WRITTEN_E
 export const SUBJECT_COMPREHENSIVE_DOMAIN = '__SUBJECT_COMPREHENSIVE__';
 
 export const RECORDS_PAGE_TEXT = {
-  sidebarTitle: '채점 기록 관리',
+  sidebarTitle: '채점 세특 관리',
   uploadLabel: '파일 업로드',
   emptyTree: '수업이 없습니다',
   collapseTree: '트리 접기',

@@ -11,6 +11,7 @@ interface UseRecordsHeaderOptions {
   writtenExams: Array<{ domain_name: string }>;
   showScoring: boolean;
   showComments: boolean;
+  showActivity: boolean;
   showComprehensive: boolean;
   claudeBatchJobCount: number;
   canShowScoring: boolean;
@@ -18,6 +19,7 @@ interface UseRecordsHeaderOptions {
   canGenerateInFilter: boolean;
   setShowScoring: (value: boolean) => void;
   setShowComments: (value: boolean) => void;
+  setShowActivity: (value: boolean) => void;
   setShowComprehensive: (value: boolean) => void;
   domainFilter: string;
   setDomainFilter: (value: string) => void;
@@ -52,6 +54,7 @@ export function useRecordsHeader({
   writtenExams,
   showScoring,
   showComments,
+  showActivity,
   showComprehensive,
   claudeBatchJobCount,
   canShowScoring,
@@ -59,6 +62,7 @@ export function useRecordsHeader({
   canGenerateInFilter,
   setShowScoring,
   setShowComments,
+  setShowActivity,
   setShowComprehensive,
   domainFilter,
   setDomainFilter,
@@ -90,21 +94,24 @@ export function useRecordsHeader({
   const recordActionBusy = activeRecordAction !== null;
   const writtenSelected = isWrittenExamFilter(domainFilter);
   const showDomainControls = showScoring || showComments;
+  const showArtifactUpload = showDomainControls && !showComprehensive && domainFilter !== 'all' && !writtenSelected;
   const showEditableRecords = showComprehensive || (!writtenSelected && (showScoring || showComments));
   const invalidComprehensiveMix = showComprehensive && (showScoring || showComments);
   const showGenerationActions = !writtenSelected && (showScoring !== showComments || showComprehensive) && !invalidComprehensiveMix;
   const showSpellcheckAction = showComprehensive && !showScoring && !showComments;
-  const generationLabel = showScoring ? '채점' : '작성';
-  const toggleView = (target: 'scoring' | 'comments' | 'comprehensive') => {
+  const generationLabel = showScoring ? '수행평가 채점' : showComprehensive ? '세특 작성' : '수행활동 작성';
+  const toggleView = (target: 'scoring' | 'comments' | 'activity' | 'comprehensive') => {
     const nextScoring = target === 'scoring' ? !showScoring : showScoring;
     const nextComments = target === 'comments' ? !showComments : showComments;
+    const nextActivity = target === 'activity' ? !showActivity : showActivity;
     const nextComprehensive = target === 'comprehensive' ? !showComprehensive : showComprehensive;
-    if (!nextScoring && !nextComments && !nextComprehensive) return;
+    if (!nextScoring && !nextComments && !nextActivity && !nextComprehensive) return;
     if (target === 'scoring') {
       if (!nextScoring && writtenSelected) setDomainFilter('all');
       setShowScoring(nextScoring);
     }
     if (target === 'comments') setShowComments(nextComments);
+    if (target === 'activity') setShowActivity(nextActivity);
     if (target === 'comprehensive') setShowComprehensive(nextComprehensive);
   };
 
@@ -114,6 +121,7 @@ export function useRecordsHeader({
         options={[
           { value: 'scoring', label: '채점', active: showScoring, enabled: canShowScoring },
           { value: 'comments', label: '기록', active: showComments, enabled: canShowComments },
+          { value: 'activity', label: '활동', active: showActivity },
           { value: 'comprehensive', label: '세특', active: showComprehensive },
         ]}
         onToggle={toggleView}
@@ -182,10 +190,11 @@ export function useRecordsHeader({
 
   const actions: PageHeaderAction[] = [
     ...(!selectedClass ? [restoreAction] : [
-    ...((showScoring || showComments) && domainFilter !== 'all' && !writtenSelected ? [{
+    ...(showArtifactUpload ? [{
       kind: 'upload' as const, key: 'bulk-artifact-upload',
       type: 'custom' as const,
-      render: () => <HeaderImportMenu loading={uploadingZip} disabled={uploadingZip || recordActionBusy} onZip={handleBulkZipUpload} onFolder={handleBulkFolderUpload}/>,
+      render: () => <HeaderImportMenu loading={uploadingZip} disabled={recordActionBusy}
+        onZip={handleBulkZipUpload} onFolder={handleBulkFolderUpload} />,
     }] : []),
     ...(showGenerationActions ? [{
       kind: 'execute' as const, key: 'generation-actions',
@@ -205,7 +214,7 @@ export function useRecordsHeader({
       type: 'custom' as const,
       render: () => renderExecutionMenu({
         menuKey: 'spellcheck',
-        label: '교정',
+        label: '맞춤법 검사',
         proofreading: true,
         onImmediate: handleBatchSpellcheck,
         onBatch: handleStartClaudeSpellcheckBatch,
@@ -218,30 +227,29 @@ export function useRecordsHeader({
       kind: 'result' as const, key: 'claude-batch-results',
       label: claudeBatchJobCount,
       onClick: handleOpenClaudeBatchResults,
-      title: `Claude 배치 결과 (${claudeBatchJobCount})`,
+      title: 'Claude 배치 결과',
       disabled: recordActionBusy,
     }] : []),
-    ...(showEditableRecords || isDirty ? [{
+    {
       kind: 'save' as const, key: 'save',
       loading: saving,
       onClick: handleSaveAll,
       disabled: recordActionBusy,
       title: '저장',
       ariaLabel: '저장',
-    }] : []),
+    },
     ...(showEditableRecords ? [{
       kind: 'delete' as const, key: 'delete',
       onClick: handleDeleteContent,
       disabled: deleting || recordActionBusy || batchGenerating,
       loading: deleting,
-      title: '선택한 행의 내용 삭제',
-      ariaLabel: '선택한 행의 내용 삭제',
+      title: '삭제',
     }] : []),
     ...(!writtenSelected && ((showScoring && !showComments && !showComprehensive) || (!showScoring && !showComments && showComprehensive)) ? [{
       kind: 'download' as const, key: 'export-current',
       onClick: () => handleExport(showScoring ? 'scoring' : 'comments'),
-      title: '현재 기록 다운로드',
-      ariaLabel: '현재 기록 다운로드',
+      disabled: recordActionBusy || isDirty,
+      title: 'NEIS 파일 다운로드',
     }] : []),
     restoreAction,
     {

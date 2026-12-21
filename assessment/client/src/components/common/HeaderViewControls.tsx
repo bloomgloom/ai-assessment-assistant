@@ -1,7 +1,8 @@
-import { ReactNode, SelectHTMLAttributes, useEffect, useId, useRef, useState } from 'react';
-import { Check, Loader2, Pencil, RefreshCw, RotateCw, Sparkle, Upload } from 'lucide-react';
+import { ReactNode, SelectHTMLAttributes, useContext, useEffect, useId, useRef, useState } from 'react';
+import { Check, ChevronRight, Loader2, Pencil, RefreshCw, RotateCw, Sparkle, Upload } from 'lucide-react';
 import { hasDesktopFileDialogs, openDirectory, openFiles } from '../../lib/desktopFiles';
 import { Tooltip } from './Tooltip';
+import { ToolbarMenuContext } from './ToolbarOverflow';
 
 export interface HeaderViewOption<T extends string> {
   value: T;
@@ -12,7 +13,7 @@ export interface HeaderViewOption<T extends string> {
 
 export function HeaderViewToggleGroup<T extends string>({ options, onToggle }: { options: HeaderViewOption<T>[]; onToggle: (value: T) => void }) {
   return <div className="flex h-8 shrink-0 items-center gap-1 rounded border border-gray-200 bg-gray-100 p-1">
-    {options.map(option => <button key={option.value} type="button" className={`whitespace-nowrap rounded px-3 py-0.5 text-xs font-medium transition-colors ${option.enabled === false ? 'cursor-not-allowed text-gray-400 opacity-40' : option.active ? 'bg-white text-blue-600 shadow' : 'text-gray-500 hover:text-gray-700'}`} disabled={option.enabled === false} onClick={() => onToggle(option.value)}>{option.label}</button>)}
+    {options.map(option => <button key={option.value} type="button" aria-pressed={option.active} className={`whitespace-nowrap rounded px-3 py-0.5 text-xs font-medium transition-colors ${option.enabled === false ? 'cursor-not-allowed text-gray-400 opacity-40' : option.active ? 'bg-white text-blue-600 shadow' : 'text-gray-500 hover:text-gray-700'}`} disabled={option.enabled === false} onClick={() => onToggle(option.value)}>{option.label}</button>)}
   </div>;
 }
 
@@ -39,16 +40,19 @@ export function HeaderColumnFilter({ allLabel, onChange, children, ...props }: H
   </HeaderFilterSelect>;
 }
 
-export function HeaderActionMenu({ label, icon, disabled, children }: {
+export function HeaderActionMenu({ label, icon, disabled, submenu, children }: {
   label: string;
   icon: ReactNode;
   disabled?: boolean;
+  submenu?: boolean;
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const menuRootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuId = useId();
+  const dismissToolbar = useContext(ToolbarMenuContext);
+  const nested = Boolean(submenu || dismissToolbar);
 
   useEffect(() => {
     if (!open) return;
@@ -63,9 +67,13 @@ export function HeaderActionMenu({ label, icon, disabled, children }: {
     setOpen(false);
     triggerRef.current?.focus();
   };
+  const select = () => {
+    close();
+    dismissToolbar?.();
+  };
 
   return (
-    <div ref={menuRootRef} className="header-overlay-anchor relative h-9"
+    <div ref={menuRootRef} className={`header-overlay-anchor relative ${nested ? 'toolbar-submenu' : 'h-9'}`}
       onBlur={event => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
@@ -76,19 +84,22 @@ export function HeaderActionMenu({ label, icon, disabled, children }: {
         }
       }}
     >
-      <Tooltip content={label} align="end" className={open ? '[&>[role=tooltip]]:hidden' : ''}>
-        <button ref={triggerRef} type="button" className="toolbar-action" disabled={disabled}
+      <Tooltip content={nested ? undefined : label} align="end"
+        className={`${nested ? 'w-full' : ''} ${open ? '[&>[role=tooltip]]:hidden' : ''}`}>
+        <button ref={triggerRef} type="button" className={nested ? 'toolbar-menu-item' : 'toolbar-action'} disabled={disabled}
+          role={nested ? 'menuitem' : undefined}
           aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
           onClick={() => setOpen(value => !value)}
         >
           {icon}
+          {nested && <><span className="min-w-0 flex-1">{label}</span><ChevronRight className="ml-auto shrink-0" size={15} aria-hidden="true" /></>}
         </button>
       </Tooltip>
       {open && (
         <div id={menuId} role="menu" aria-label={label}
           className="header-overlay absolute right-0 top-full z-50 mt-1.5 flex w-max flex-col gap-0.5 rounded-xl border border-gray-200 bg-white p-1.5 shadow-lg"
         >
-          {children(close)}
+          {children(select)}
         </div>
       )}
     </div>
@@ -154,7 +165,7 @@ export function HeaderImportMenu({ onZip, onFolder, disabled, loading }: {
   return (
     <>
       <HeaderActionMenu
-        label={loading ? '업로드 중' : '산출물 업로드'}
+        label="산출물 업로드"
         icon={loading ? <Loader2 size={18} strokeWidth={1.75} className="animate-spin" aria-hidden="true" />
           : <Upload size={18} strokeWidth={1.75} aria-hidden="true" />}
         disabled={disabled || loading}

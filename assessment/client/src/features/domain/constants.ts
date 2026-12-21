@@ -32,7 +32,7 @@ export const DOMAIN_PAGE_TEXT = {
 
 export const DOMAIN_TAB_TEXT = {
   domainTabs: {
-    standards: { value: 'standards', label: '성취 기준 연결', color: 'amber' },
+    standards: { value: 'standards', label: '성취 기준', color: 'amber' },
     scoring: { value: 'scoring', label: '채점 기준', color: 'green' },
     records: { value: 'records', label: '기록 기준', color: 'blue', customColor: 'purple' },
     assignment: { value: 'assignment', label: '실시 관리', color: 'blue' },

@@ -31,9 +31,9 @@
     @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-0 bg-transparent p-0 transition-colors;
     color: var(--toolbar-icon-color, #1f2937);
   }
-  .toolbar-action[data-action-kind='save'] { --toolbar-icon-color: #2563eb; }
-  .toolbar-action[data-action-kind='download'] { --toolbar-icon-color: #16a34a; }
-  .toolbar-action[data-action-kind='delete'] { --toolbar-icon-color: #dc2626; }
+  :is(.toolbar-action, .toolbar-menu-item)[data-action-kind='save'] { --toolbar-icon-color: #2563eb; }
+  :is(.toolbar-action, .toolbar-menu-item)[data-action-kind='download'] { --toolbar-icon-color: #16a34a; }
+  :is(.toolbar-action, .toolbar-menu-item)[data-action-kind='delete'] { --toolbar-icon-color: #dc2626; }
   .toolbar-action:not(:disabled):hover,
   .toolbar-action:not(:disabled):focus-visible,
   .toolbar-action[aria-haspopup='menu'][aria-expanded='true'],
@@ -45,9 +45,20 @@
   }
   .toolbar-action:disabled {
     @apply cursor-not-allowed opacity-40;
+    color: #4b5563;
   }
   .toolbar-action-labelled {
     @apply w-auto gap-1.5 px-2 text-xs font-medium tabular-nums;
+  }
+  .toolbar-menu-item {
+    @apply flex w-full min-w-28 items-center gap-2 rounded-md px-3 py-2 text-left text-sm text-gray-800 enabled:hover:bg-gray-100 focus-visible:bg-gray-100 focus-visible:outline-none disabled:text-gray-400;
+  }
+  .toolbar-menu-item:enabled > svg:first-child {
+    color: var(--toolbar-icon-color, inherit);
+  }
+  .toolbar-menu-item[aria-expanded='true'],
+  .toolbar-menu-item[aria-checked='true'] {
+    @apply bg-gray-100;
   }
   .btn-rainbow {
     @apply btn font-semibold relative overflow-hidden border-2 border-transparent bg-white text-gray-900;
@@ -83,6 +94,22 @@
   .card {
     @apply bg-white rounded-lg border border-gray-200 shadow-sm;
   }
+  .criteria-common-card {
+    @apply border-purple-200 bg-purple-50;
+  }
+  .criteria-common-title {
+    @apply text-purple-800;
+  }
+  .subject-domain-number {
+    appearance: textfield;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .subject-domain-number::-webkit-inner-spin-button,
+  .subject-domain-number::-webkit-outer-spin-button {
+    appearance: none;
+    margin: 0;
+  }
   .input {
     @apply block w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none;
   }
@@ -107,23 +134,52 @@
   .horizontal-scrollbar::-webkit-scrollbar-thumb:horizontal {
     @apply rounded-full bg-gray-400;
   }
-  .app-menu { width: min(13rem, 40vw); }
   .app-menu[data-collapsed='true'] { width: 4rem; }
+  .app-menu-resize {
+    @apply absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize touch-none outline-none;
+    -webkit-app-region: no-drag;
+  }
+  .app-menu-resize:is(:hover, :focus-visible, [data-resizing='true'])::after {
+    @apply absolute inset-y-0 left-1 w-0.5 bg-blue-400;
+    content: '';
+  }
+  .app-menu-more[aria-expanded='true'] { anchor-name: --app-tree-popup; }
+  .app-tree-popup {
+    position: fixed;
+    position-anchor: --app-tree-popup;
+    left: calc(anchor(right) + 0.5rem);
+    top: min(anchor(top), max(0.5rem, calc(30dvh - 2rem)));
+    width: min(25rem, 56vw);
+    position-try-fallbacks: flip-inline;
+  }
   .workspace-top-row { height: 44px; }
   .workspace-page-header > .toolbar-row { height: 100%; }
+  .workspace-page-header-aligned .toolbar-pinned-controls { column-gap: 0; }
+  .workspace-checkbox-aligned-toggle .app-menu-toggle { width: 100%; justify-content: center; }
+  .workspace-checkbox-aligned-toggle .toolbar-action { width: min(100%, 2.25rem); }
+  .workspace-checkbox-aligned-toggle svg { width: 1rem; height: 1rem; }
   .app-menu-titlebar { padding-left: 0.5rem; -webkit-app-region: drag; }
   .app-menu-toggle { -webkit-app-region: no-drag; }
-  .window-layout[data-platform='darwin'] .app-menu { min-width: 116px; }
+  .app-menu-history-button { @apply h-7 w-7; }
   .window-layout[data-platform='darwin'] .app-menu-titlebar { padding-left: 76px; }
   .window-layout[data-platform='darwin'] .app-menu[data-collapsed='true'] { width: 88px; min-width: 88px; }
   .sidebar-footer { @apply shrink-0 border-t px-2 py-2; }
   .sidebar-footer-button { @apply flex w-full items-center rounded-md py-2.5 text-sm text-gray-700 hover:bg-black/5; }
-  .window-layout[data-platform='win32'] .page-layout-main > .page-header:first-child {
-    padding-right: max(1rem, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 0.5rem));
+  .window-layout[data-platform] .workspace-page-header {
     -webkit-app-region: drag;
   }
-  .window-layout[data-platform='win32'] :is([data-header-control], .page-header-overflow-trigger, .page-header-overflow-panel) {
+  .window-layout[data-platform] .workspace-page-header :is(
+    [data-header-control],
+    .workspace-checkbox-aligned-toggle,
+    .page-header-overflow-trigger,
+    .page-header-overflow-panel,
+    .header-overlay-anchor,
+    .header-overlay
+  ) {
     -webkit-app-region: no-drag;
+  }
+  .window-layout[data-platform='win32'] :is(.page-layout-main > .page-header:first-child, .workspace-window-minimum) {
+    padding-right: max(1rem, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 0.5rem));
   }
   .collapsed-tree-scroll {
     scrollbar-gutter: stable both-edges;
@@ -153,6 +209,7 @@
     top: calc(anchor(bottom) + 0.375rem);
     right: anchor(right);
   }
+  .toolbar-measurement { left: -10000px; top: 0; pointer-events: none; }
   /* Fixed overlays can extend beyond the page column and the toolbar panel. */
   .page-header .header-overlay-anchor {
     anchor-scope: --header-control;
@@ -167,6 +224,15 @@
     min-width: anchor-size(width);
     position-try-fallbacks: flip-inline;
     position-visibility: anchors-visible;
+  }
+  .page-header .toolbar-submenu > [role='menu'],
+  .page-header .toolbar-submenu > .toolbar-submenu-panel {
+    top: anchor(top);
+    right: calc(anchor(left) + 0.25rem);
+    left: auto;
+    min-width: max-content;
+    margin-top: 0;
+    position-try-fallbacks: flip-inline, flip-block, flip-inline flip-block;
   }
   :is(.app-menu, .page-tree-sidebar, .page-header) .header-overlay[data-placement='above'] {
     top: auto;
@@ -185,6 +251,13 @@
   }
   .records-table-row {
     @apply transition-colors;
+  }
+  .records-table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+  .records-table > tbody > tr:not(:last-child) > td {
+    border-bottom: 1px solid #f3f4f6;
   }
   .records-table-row:hover > td {
     @apply bg-blue-50;

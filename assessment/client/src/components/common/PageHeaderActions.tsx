@@ -1,15 +1,17 @@
 import { ChangeEvent, ReactNode, RefObject, useRef, useState } from 'react';
-import { Download, ListChecks, Loader2, MoreHorizontal, RefreshCw, Save, Search, Trash2, Upload } from 'lucide-react';
+import { ChevronRight, Download, Link2, ListChecks, Loader2, MoreHorizontal, RefreshCw, Save, Search, Trash2, Upload } from 'lucide-react';
 import { acceptToFilters, filesToInputChangeEvent, hasDesktopFileDialogs, openFiles } from '../../lib/desktopFiles';
 import { evaluationBackupFolder } from '../../lib/evaluationBackupFolder';
 import { Tooltip } from './Tooltip';
 import { HeaderActionMenu } from './HeaderViewControls';
+import type { ToolbarItem } from './ToolbarOverflow';
 import { pageShortcutKeys } from '../../hooks/usePageShortcuts';
 
 const actionPresentation = {
-  upload: { icon: Upload, title: '업로드' },
+  link: { icon: Link2, title: '연결' },
   refresh: { icon: RefreshCw, title: '새로고침' },
   find: { icon: Search, title: '찾기' },
+  upload: { icon: Upload, title: '업로드' },
   execute: { icon: null, title: undefined },
   result: { icon: ListChecks, title: '결과' },
   save: { icon: Save, title: '저장' },
@@ -77,7 +79,27 @@ function actionContent(action: PageHeaderAction) {
   );
 }
 
-const backupMenuItemClass = 'flex w-full min-w-28 items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-left text-sm text-gray-800 hover:bg-gray-100 disabled:text-gray-400';
+function LocalFileAction({ action, className, label, disabled, menu, content, closeParent }: {
+  action: PageHeaderFileAction;
+  className: string;
+  label?: string;
+  disabled?: boolean;
+  menu: boolean;
+  content: ReactNode;
+  closeParent?: () => void;
+}) {
+  const localInputRef = useRef<HTMLInputElement>(null);
+  const inputRef = action.inputRef ?? localInputRef;
+  return <>
+    <button type="button" className={className} aria-label={label} role={menu ? 'menuitem' : undefined} data-action-kind={action.kind}
+      disabled={disabled} onClick={() => inputRef.current?.click()}>{content}</button>
+    <input ref={inputRef} type="file" accept={action.accept} multiple={action.multiple}
+      className="hidden" disabled={disabled} onChange={event => {
+        action.onChange(event);
+        closeParent?.();
+      }} />
+  </>;
+}
 
 function BackupRestoreMenu({ action, closeParent }: { action: PageHeaderFileAction; closeParent: () => void }) {
   const [open, setOpen] = useState(false);
@@ -115,16 +137,20 @@ function BackupRestoreMenu({ action, closeParent }: { action: PageHeaderFileActi
     }
   };
   return (
-    <div className="header-overlay-anchor relative" onBlur={event => {
+    <div className="header-overlay-anchor toolbar-submenu relative" onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
     }} onKeyDown={event => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape' && open) {
+        event.stopPropagation();
+        setOpen(false);
+      }
     }}>
-      <button type="button" className={backupMenuItemClass} disabled={disabled}
+      <button type="button" className="toolbar-menu-item" disabled={disabled} data-action-kind={action.kind}
         aria-label={action.ariaLabel ?? title} aria-haspopup="menu" role="menuitem" aria-expanded={open} onClick={() => setOpen(value => !value)}>
         {actionContent({ ...action, loading: action.loading || packing })}{title}
+        <ChevronRight size={15} className="ml-auto shrink-0" aria-hidden="true" />
       </button>
-      {open && <div className="header-overlay absolute right-0 top-full z-50 mt-1 flex min-w-max flex-col rounded-md border border-gray-200 bg-white py-1 shadow-lg">
+      {open && <div role="menu" aria-label={title} className="header-overlay toolbar-submenu-panel absolute right-0 top-full z-50 mt-1 flex min-w-max flex-col rounded-md border border-gray-200 bg-white py-1 shadow-lg">
         <button type="button" className="px-4 py-2 text-left text-xs hover:bg-gray-50" onClick={() => void chooseFile()}>
           {action.accept?.includes('.xlsx') ? 'XLSX 또는 ZIP 파일' : 'ZIP 파일'}
         </button>
@@ -142,7 +168,7 @@ function BackupRestoreMenu({ action, closeParent }: { action: PageHeaderFileActi
   );
 }
 
-export function renderPageHeaderActions(actions: PageHeaderAction[]) {
+export function renderPageHeaderActions(actions: PageHeaderAction[]): ToolbarItem[] {
   const useDesktopDialogs = hasDesktopFileDialogs();
   const sorted = [...actions].sort((a, b) => actionOrder.indexOf(a.kind) - actionOrder.indexOf(b.kind));
   const inMoreMenu = (action: PageHeaderAction) =>
@@ -150,17 +176,20 @@ export function renderPageHeaderActions(actions: PageHeaderAction[]) {
   const moreActions = sorted.filter(inMoreMenu);
   const otherActions = sorted.filter(action => !inMoreMenu(action));
 
-  const renderAction = (action: PageHeaderAction, closeMenu?: () => void) => {
+  const renderAction = (action: PageHeaderAction, inOverflow = false, closeMenu?: () => void) => {
     if (action.type === 'custom') {
       return <div key={action.key}>{action.render()}</div>;
     }
 
-    const title = action.kind === 'save' && action.loading ? '저장 중...' : action.title ?? actionPresentation[action.kind].title;
+    const title = action.title ?? actionPresentation[action.kind].title;
     const ariaLabel = action.ariaLabel ?? title;
-    const className = closeMenu ? backupMenuItemClass : `toolbar-action ${action.label || action.loadingLabel ? 'toolbar-action-labelled' : ''}`;
-    const content = <>{actionContent(action)}{closeMenu && !action.label && actionPresentation[action.kind].title}</>;
+    const menu = inOverflow || Boolean(closeMenu);
+    const className = menu ? 'toolbar-menu-item' : `toolbar-action ${action.label || action.loadingLabel ? 'toolbar-action-labelled' : ''}`;
+    const content = menu
+      ? <>{actionContent({ ...action, label: undefined, loadingLabel: undefined })}<span>{title ?? ariaLabel}</span></>
+      : actionContent(action);
     const disabled = action.disabled || action.loading;
-    const withTooltip = (control: ReactNode) => closeMenu ? control
+    const withTooltip = (control: ReactNode) => menu ? control
       : <Tooltip key={action.key} content={title} align="end">{control}</Tooltip>;
 
     if (action.type === 'file') {
@@ -169,7 +198,8 @@ export function renderPageHeaderActions(actions: PageHeaderAction[]) {
       }
       if (useDesktopDialogs) {
         return withTooltip(
-          <button key={action.key} type="button" className={className} role={closeMenu ? 'menuitem' : undefined}
+          <button key={action.key} type="button" className={className} role={menu ? 'menuitem' : undefined}
+            data-action-kind={action.kind} data-dismiss-toolbar-menu={inOverflow || undefined}
             onClick={async () => {
               closeMenu?.();
               const files = await openFiles({
@@ -184,33 +214,35 @@ export function renderPageHeaderActions(actions: PageHeaderAction[]) {
         );
       }
 
-      return withTooltip(
-        <label key={action.key} className={`${className} cursor-pointer ${disabled ? 'opacity-60' : ''}`} aria-label={ariaLabel}>
-          {content}
-          <input ref={action.inputRef} type="file" accept={action.accept} multiple={action.multiple}
-            className="hidden" disabled={disabled}
-            onChange={event => { closeMenu?.(); action.onChange(event); }}
-          />
-        </label>
-      );
+      return withTooltip(<LocalFileAction key={action.key} action={action} className={className}
+        label={ariaLabel} menu={menu} disabled={disabled} content={content} closeParent={closeMenu} />);
     }
 
     return withTooltip(
       <button key={action.key} type="button" className={className} data-action-kind={action.kind}
-        role={closeMenu ? 'menuitem' : undefined} disabled={disabled} aria-label={ariaLabel}
+        role={menu ? 'menuitem' : undefined} disabled={disabled} aria-label={ariaLabel}
         aria-keyshortcuts={action.kind === 'find' || action.kind === 'save' || action.kind === 'refresh' ? pageShortcutKeys[action.kind] : undefined}
+        data-dismiss-toolbar-menu={inOverflow || undefined}
         onClick={() => { closeMenu?.(); action.onClick(); }}>
         {content}
       </button>
     );
   };
 
-  return {
-    controls: otherActions.map(action => renderAction(action)),
-    trailingControl: moreActions.length > 0 ? (
-      <HeaderActionMenu label={moreActions.some(action => action.kind === 'find') ? '더 보기' : '백업 및 복원'} icon={<MoreHorizontal size={19} aria-hidden="true" />}>
-        {close => moreActions.map(action => renderAction(action, close))}
-      </HeaderActionMenu>
-    ) : undefined,
-  };
+  const items: ToolbarItem[] = otherActions.map(action => ({
+    key: action.key,
+    control: renderAction(action),
+    menu: renderAction(action, true),
+    measure: <span className={`toolbar-action ${action.label || action.loadingLabel ? 'toolbar-action-labelled' : ''}`}>
+      {action.type === 'custom' ? null : actionContent(action)}
+    </span>,
+  }));
+  if (moreActions.length > 0) {
+    const label = moreActions.some(action => action.kind === 'find') ? '더 보기' : '백업 및 복원';
+    const menu = <HeaderActionMenu label={label} icon={<MoreHorizontal size={19} aria-hidden="true" />}>
+      {close => moreActions.map(action => renderAction(action, false, close))}
+    </HeaderActionMenu>;
+    items.push({ key: 'backup-menu', control: menu, menu, measure: <span className="toolbar-action" /> });
+  }
+  return items;
 }

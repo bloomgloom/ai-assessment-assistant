@@ -29,6 +29,8 @@ export function SettingsContent({
   fetchingModels,
   modelFetchError,
   canSave,
+  hasSettingsChanges,
+  hasAssignmentLimitChanges,
   handleProviderChange,
   handleFetchCompatibleModels,
   handleSave,
@@ -60,13 +62,13 @@ export function SettingsContent({
   handleOpenAITaskReasoningEffortChange,
   handleResetOutputOverrides,
 }: SettingsContentProps) {
-  const aiSaveDisabled = saving || !canSave;
+  const aiSaveDisabled = saving || !canSave || !hasSettingsChanges;
   const saveAssignmentLimit = () =>
     saveAssignmentUploadApprovalMb(settings.assignmentUploadApprovalMb).then(() => alert('저장되었습니다.'));
   usePageShortcuts({ save: activeTab === 'ai'
     ? { onClick: handleSave, disabled: aiSaveDisabled }
     : activeTab === 'assignment'
-      ? { onClick: saveAssignmentLimit }
+      ? { onClick: saveAssignmentLimit, disabled: !hasAssignmentLimitChanges }
       : undefined });
 
   const [showApiKey, setShowApiKey] = useState(false);
@@ -97,7 +99,7 @@ export function SettingsContent({
           <span className="text-sm font-semibold text-gray-800">AI 기능 사용</span>
         </label>
         <p className="text-xs text-gray-400 ml-6">
-          끄면 평가 영역 관리와 채점 기록 관리의 AI 생성, 채점, 교정 기능이 비활성화됩니다.
+          끄면 평가 영역 관리와 채점 세특 관리의 AI 생성, 채점, 교정 기능이 비활성화됩니다.
         </p>
       </div>
 
@@ -603,7 +605,7 @@ export function SettingsContent({
             </span>
           )}
         </div>
-        {settings.aiEnabled && !canSave && (
+        {hasSettingsChanges && settings.aiEnabled && !canSave && (
           <p className="text-xs text-amber-600">
             AI 기능 사용 상태에서는 현재 설정으로 연결 테스트에 성공해야 저장할 수 있습니다.
           </p>
@@ -650,7 +652,7 @@ export function SettingsContent({
                 <span className="text-sm text-gray-500">MB 초과 시 확인</span>
               </div>
             </label>
-            <button className="btn-primary"
+            <button className="btn-primary disabled:bg-gray-200 disabled:text-gray-500" disabled={!hasAssignmentLimitChanges}
               onClick={saveAssignmentLimit} aria-keyshortcuts={pageShortcutKeys.save}>
               <Save size={14} /> 저장
             </button>
@@ -695,8 +697,8 @@ export function SettingsContent({
 
           <div className="flex items-center gap-2">
             <button
-              className="btn-primary"
-              disabled={savingTeacherPassword}
+              className="btn-primary disabled:bg-gray-200 disabled:text-gray-500"
+              disabled={savingTeacherPassword || !teacherPassword || !teacherPasswordConfirm}
               onClick={async () => {
                 if (teacherPassword !== teacherPasswordConfirm) {
                   alert('비밀번호 확인이 일치하지 않습니다.');
@@ -749,7 +751,8 @@ export function SettingsContent({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button className="btn-primary" onClick={handleBackup} disabled={backingUp || restoring}>
+            <button className="btn-primary disabled:bg-gray-200 disabled:text-gray-500" onClick={handleBackup}
+              disabled={backingUp || restoring || hasSettingsChanges || hasAssignmentLimitChanges || !!teacherPassword || !!teacherPasswordConfirm}>
               {backingUp ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
               백업 다운로드
             </button>
@@ -816,7 +819,7 @@ export function SettingsContent({
                 <AlertTriangle size={14} className="mt-0.5 shrink-0 text-red-500" />
                 <div>
                   <p className="font-semibold">정말 초기화하시겠습니까?</p>
-                  <p className="mt-0.5">성취 기준 관리, 평가 영역 관리, 채점 기록 관리의 모든 데이터와 업로드 파일이 영구 삭제됩니다. 이 작업은 되돌릴 수 없습니다.</p>
+                  <p className="mt-0.5">성취 기준 관리, 평가 영역 관리, 채점 세특 관리의 모든 데이터와 업로드 파일이 영구 삭제됩니다. 이 작업은 되돌릴 수 없습니다.</p>
                 </div>
               </div>
               <div className="flex gap-2">

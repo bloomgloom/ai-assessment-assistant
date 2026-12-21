@@ -1,18 +1,16 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { PageLayout } from '../components/common/PageLayout';
-import { PageTreeToggle } from '../components/common/PageTreeSidebarTitle';
 import { type PageHeaderAction } from '../components/common/PageHeaderActions';
 import { ExecutionModeMenu, filterColumnGroups, HeaderColumnFilter, HeaderImportMenu, HeaderViewToggleGroup } from '../components/common/HeaderViewControls';
 import { RecordsFrozenHeader, RecordsFrozenStudentCells, recordsFrozenLayout } from '../components/common/RecordsTableFrozenColumns';
 import { useResizableTable } from '../components/common/useResizableTable';
 import { BulkImportResultDialog } from '../components/common/BulkImportResultDialog';
-import { openLessonJournalLinkDialog, subscribeLessonJournalLinkChanged } from '../components/common/LessonJournalLink';
+import { subscribeLessonJournalLinkChanged } from '../components/common/LessonJournalLink';
 import { StableTextarea } from '../components/common/StableTextarea';
 import { CompactArtifactCell } from '../components/common/CompactArtifactCell';
 import { ClaudeBatchResultsDialog } from '../components/common/ClaudeBatchResultsDialog';
-import { RecordsCollapsedTree } from '../features/records/RecordsCollapsedTree';
-import { ACTIVITY_LAST_CLASS_KEY, ACTIVITY_TREE_COLLAPSED_KEY, ACTIVITY_TREE_OPEN_STATES_KEY } from '../features/records/constants';
+import { ACTIVITY_LAST_CLASS_KEY, ACTIVITY_TREE_OPEN_STATES_KEY, RECORDS_PAGE_TEXT } from '../features/records/constants';
 import { useRecordsTree } from '../features/records/useRecordsTree';
 import type { ClassItem, RecordsTreeNode } from '../features/records/types';
 import { activityApi, classesApi, lessonPlansApi, type AcademicSubjectScope } from '../lib/api';
@@ -23,6 +21,8 @@ import { bulkExistingPolicyActions, isExistingArtifactsConflict, type BulkExisti
 import { useRecordActions } from '../hooks/useRecordActions';
 import { useAiBatchStore, type ActivityGenerationRequest } from '../stores/aiBatchStore';
 import { useRecordsUnsavedStore } from '../stores/recordsUnsavedStore';
+import { useRememberedScroll } from '../hooks/useRememberedScroll';
+import { useStudentSelection } from '../features/records/useStudentSelection';
 import { RecordsFindDialog } from '../features/records/RecordsFindDialog';
 import { ContentHistoryCell } from '../features/records/ContentHistoryCell';
 import { type RecordsFindField, type RecordsFindTarget } from '../features/records/recordsFind';
@@ -40,6 +40,8 @@ const activityFindTypes: Array<{ value: ActivityView; label: string }> = [
   { value: 'reflection', label: '성찰' },
   { value: 'comprehensive', label: '종합' },
 ];
+let rememberedActivityViews = new Set<ActivityView>(['activity']);
+const rememberedActivityDates = new Map<number, string>();
 const scopeOf = (item: ClassItem): AcademicSubjectScope => ({ year: item.year, semester: item.semester, grade: item.grade, subject: item.subject });
 function nextDateAfter(value?: string) {
   const date = value ? new Date(`${value}T12:00:00`) : new Date();
@@ -58,19 +60,18 @@ export default function ActivityPage() {
   const [tables, setTables] = useState<Record<string, StudentRow[]>>({});
   const [savedTables, setSavedTables] = useState<Record<string, StudentRow[]>>({});
   const [rosterStudents, setRosterStudents] = useState<StudentRow[]>([]);
-  const [views, setViews] = useState<Set<ActivityView>>(() => new Set(['activity']));
+  const [views, setViews] = useState(() => rememberedActivityViews);
   const [result, setResult] = useState<any>(null);
   const [pendingActivityImport, setPendingActivityImport] = useState<PendingActivityImport | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadedClassId, setLoadedClassId] = useState(0);
   const recordActions = useRecordActions();
   const editingLocked = recordActions.activeAction === 'save' || recordActions.activeAction === 'restore';
   const busy = loading || recordActions.activeAction !== null;
   const saving = recordActions.activeAction === 'save';
-  const [selectedStudentIds, setSelectedStudentIds] = useState<Set<number>>(new Set());
   const [settings, setSettings] = useState<any>(null);
   const [planRows, setPlanRows] = useState<PlanRow[]>([]);
   const [planLinkError, setPlanLinkError] = useState<{ classId: number; message: string }>();
-  const [linkedSubjects, setLinkedSubjects] = useState<Record<string, boolean>>({});
   const [uploadingCell, setUploadingCell] = useState('');
   const [showBatchResults, setShowBatchResults] = useState(false);
   const [showFind, setShowFind] = useState(false);
@@ -84,7 +85,6 @@ export default function ActivityPage() {
   const selectedClass = classes.find(item => item.id === classId);
   const selectedDateRow = dates.find(item => item.activity_date === selectedDate);
   const recordsTree = useRecordsTree(classes, {
-    collapsedStorageKey: ACTIVITY_TREE_COLLAPSED_KEY,
     openStatesStorageKey: ACTIVITY_TREE_OPEN_STATES_KEY,
   });
   const excelMode = settings?.record_mode === 'excel';
@@ -102,10 +102,6 @@ export default function ActivityPage() {
   const activityGenerating = batchGenerating && aiBatchJob.classId === classId && aiBatchJob.contentType === 'activity';
 
   const subjectKey = (scope: AcademicSubjectScope) => `${scope.year}:${scope.semester}:${scope.grade}:${scope.subject}`;
-  const loadLinkedSubjects = async () => {
-    const { data } = await lessonPlansApi.getSubjects();
-    setLinkedSubjects(Object.fromEntries((data as any[]).map(item => [subjectKey(item), !!item.has_source])));
-  };
 
   const loadSettings = async (item = selectedClass) => {
     if (!item) return;
@@ -161,7 +157,6 @@ export default function ActivityPage() {
   };
 
   useEffect(() => {
-    void loadLinkedSubjects();
     classesApi.getAll().then(({ data }) => {
       setClasses(data);
       const savedClassId = Number(localStorage.getItem(ACTIVITY_LAST_CLASS_KEY));
@@ -174,7 +169,7 @@ export default function ActivityPage() {
     });
   }, []);
   useEffect(() => {
-    setDates([]); setSavedDates([]); setTables({}); setSavedTables({}); setRosterStudents([]); setSelectedDate('all'); setSettings(null); setPlanRows([]); setShowBatchResults(false); setGeneratedCells(new Set()); setLlmErrors({}); setSavedSemesterSummaries({});
+    setDates([]); setSavedDates([]); setTables({}); setSavedTables({}); setRosterStudents([]); setSelectedDate(rememberedActivityDates.get(classId) ?? 'all'); setSettings(null); setPlanRows([]); setShowBatchResults(false); setGeneratedCells(new Set()); setLlmErrors({}); setSavedSemesterSummaries({});
     const item = classes.find(row => row.id === classId);
     if (!classId || !item) return;
     setLoading(true);
@@ -186,11 +181,19 @@ export default function ActivityPage() {
     ]).catch((error: any) => {
       if (activeClassIdRef.current === classId) alert(error?.response?.data?.error || '활동 기록을 불러오지 못했습니다.');
     }).finally(() => {
-      if (activeClassIdRef.current === classId) setLoading(false);
+      if (activeClassIdRef.current === classId) {
+        setLoadedClassId(classId);
+        setLoading(false);
+      }
     });
   }, [classId, classes.length]);
+  useEffect(() => {
+    rememberedActivityViews = views;
+  }, [views]);
+  useEffect(() => {
+    if (classId && loadedClassId === classId && !loading) rememberedActivityDates.set(classId, selectedDate);
+  }, [classId, loadedClassId, loading, selectedDate]);
   useEffect(() => subscribeLessonJournalLinkChanged(detail => {
-    setLinkedSubjects(current => ({ ...current, [subjectKey(detail.scope)]: detail.linked }));
     if (selectedClass && subjectKey(scopeOf(selectedClass)) === subjectKey(detail.scope)) void loadSettings(selectedClass);
   }), [selectedClass?.id]);
 
@@ -226,7 +229,9 @@ export default function ActivityPage() {
     Object.values(tables).flat().forEach(student => byId.set(student.id, student));
     return [...byId.values()].sort((a, b) => a.student_num - b.student_num);
   }, [rosterStudents, tables]);
-  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const tableViewKey = `activity:${classId}`;
+  const [selectedStudentIds, setSelectedStudentIds] = useStudentSelection(tableViewKey, students);
+  const tableScrollRef = useRememberedScroll<HTMLDivElement>(tableViewKey, !!selectedClass && loadedClassId === classId && !loading && students.length > 0);
   const setFindTarget = useRecordsFindTarget(tableRef, tableScrollRef, frozenLayout.total);
   useEffect(() => { setShowFind(false); }, [classId]);
 
@@ -609,7 +614,6 @@ export default function ActivityPage() {
     discardChanges();
     activeClassIdRef.current = nextClassId;
     setClassId(nextClassId);
-    setSelectedStudentIds(new Set());
     localStorage.setItem(ACTIVITY_LAST_CLASS_KEY, String(nextClassId));
   };
   const deleteSelectedContent = async () => {
@@ -629,22 +633,14 @@ export default function ActivityPage() {
   };
 
   const sidebar = {
-    title: '활동 기록 관리', collapsed: recordsTree.collapsed,
-    footerAction: <PageTreeToggle collapsed={recordsTree.collapsed} onClick={recordsTree.toggleCollapsed} />,
-    tree: recordsTree.collapsed ? <RecordsCollapsedTree classes={classes} selectedClassId={classId} getNodeOpen={recordsTree.getNodeOpen} onToggleOpen={recordsTree.toggleNodeOpen} onSelectClass={item => selectClass(item.id)}/> : {
+    title: '활동 기록 관리',
+    tree: {
       nodes: recordsTree.tree,
-      empty: <p className="py-8 text-center text-xs text-gray-400">채점 기록 관리에 등록된 수업이 없습니다.</p>,
+      empty: <p className="py-8 text-center text-xs text-gray-400">{RECORDS_PAGE_TEXT.sidebarTitle}에 등록된 수업이 없습니다.</p>,
       node: {
         selected: (item: RecordsTreeNode) => item.kind === 'room' && classId === item.classItem?.id,
         clickable: (item: RecordsTreeNode) => item.kind === 'room' && !!item.classItem,
         onSelect: (item: RecordsTreeNode) => item.classItem && selectClass(item.classItem.id),
-        actions: (item: RecordsTreeNode) => item.kind === 'subject' && item.year && item.semester && item.grade && item.subject ? [{
-          title: linkedSubjects[subjectKey({ year: item.year!, semester: item.semester!, grade: item.grade!, subject: item.subject! })] ? '수업 일지 엑셀 연결 관리' : '수업 일지 엑셀 연결',
-          icon: 'link' as const,
-          variant: linkedSubjects[subjectKey({ year: item.year!, semester: item.semester!, grade: item.grade!, subject: item.subject! })] ? 'blue' as const : 'neutral' as const,
-          visible: 'hover' as const,
-          onClick: () => openLessonJournalLinkDialog({ year: item.year!, semester: item.semester!, grade: item.grade!, subject: item.subject! }),
-        }] : [],
         openStates: recordsTree.openStates, onToggleOpen: recordsTree.toggleNodeOpen,
       },
     },
@@ -664,14 +660,17 @@ export default function ActivityPage() {
   const headerActions: PageHeaderAction[] = [
     { kind: 'find', key: 'find', onClick: () => setShowFind(true), disabled: !selectedClass || loading },
     { kind: 'refresh', key: 'refresh', onClick: () => void refresh(), disabled: busy, title: '새로고침', ariaLabel: '새로고침' },
-    ...((views.has('activity') || views.has('reflection')) ? [{ kind: 'upload' as const, key: 'artifacts', type: 'custom' as const, render: () => <HeaderImportMenu loading={busy} disabled={busy} onZip={file => importZip(file)} onFolder={folderPath => importFolder(folderPath)}/> }] : []),
-    ...(canGenerate ? [{ kind: 'execute' as const, key: 'record', type: 'custom' as const, render: () => <ExecutionModeMenu label="작성" onImmediate={() => void startRecord('immediate')} onBatch={() => void startRecord('batch')} disabled={busy || batchGenerating} immediateTitle="즉시 작성" batchTitle="배치 작성"/> }] : []),
-    ...(batchJobs.length ? [{ kind: 'result' as const, key: 'batch-results', label: batchJobs.length, title: `배치 결과 (${batchJobs.length})`, onClick: () => setShowBatchResults(true), disabled: busy }] : []),
+    ...(views.has('activity') || views.has('reflection') ? [{
+      kind: 'upload' as const, key: 'artifacts', type: 'custom' as const,
+      render: () => <HeaderImportMenu loading={busy} disabled={busy || !classId} onZip={importZip} onFolder={importFolder} />,
+    }] : []),
+    ...(canGenerate ? [{ kind: 'execute' as const, key: 'record', type: 'custom' as const, render: () => <ExecutionModeMenu label={views.has('comprehensive') ? '활동종합 작성' : '수업활동 작성'} onImmediate={() => void startRecord('immediate')} onBatch={() => void startRecord('batch')} disabled={busy || batchGenerating} immediateTitle="즉시 작성" batchTitle="배치 작성"/> }] : []),
+    ...(batchJobs.length ? [{ kind: 'result' as const, key: 'batch-results', label: batchJobs.length, title: '배치 결과', onClick: () => setShowBatchResults(true), disabled: busy }] : []),
     { kind: 'save', key: 'save', loading: saving, onClick: () => void saveAll(), disabled: busy || !!uploadingCell || activityGenerating, title: '저장', ariaLabel: '저장' },
-    { kind: 'delete', key: 'delete-content', title: '선택한 행의 내용 삭제', ariaLabel: '선택한 행의 내용 삭제', onClick: () => void deleteSelectedContent(), disabled: busy || !selectedStudentIds.size },
+    { kind: 'delete', key: 'delete-content', title: '삭제', onClick: () => void deleteSelectedContent(), disabled: busy || !selectedStudentIds.size },
     {
       kind: 'download', key: 'download', title: '활동 기록 다운로드', ariaLabel: '활동 기록 다운로드',
-      onClick: () => void downloadJournal(), disabled: !selectedClass,
+      onClick: () => void downloadJournal(), disabled: !selectedClass || busy || isDirty,
     },
     { kind: 'restore', key: 'backup-upload', type: 'file', inputRef: backupInputRef, accept: '.xlsx', onChange: uploadBackup, loading: recordActions.activeAction === 'restore', disabled: busy || !selectedClass, title: '복원', ariaLabel: '활동 기록 복원' },
     { kind: 'backup', key: 'backup-download', onClick: () => void downloadBackup(), loading: recordActions.activeAction === 'backup', disabled: busy || !selectedClass, title: '백업', ariaLabel: '활동 기록 백업' },
@@ -777,7 +776,7 @@ export default function ActivityPage() {
   </th>;
   };
 
-  return <PageLayout<RecordsTreeNode> sidebar={sidebar} header={{ leading, actions: headerActions }}>
+  return <PageLayout<RecordsTreeNode> sidebar={sidebar} header={{ leading, actions: headerActions, checkboxColumnWidth: frozenLayout.width.chk }}>
     {selectedClass && <RecordsFindDialog key={classId} open={showFind && !loading} students={students} fields={findFields}
       types={activityFindTypes} dates={findDates} onFind={revealFindTarget} onClose={() => setShowFind(false)}/>}
     {selectedClass && planLinkError?.classId === selectedClass.id && (
@@ -788,10 +787,10 @@ export default function ActivityPage() {
         <span>표시할 수업이 없습니다.</span>
         {!excelMode && <button type="button" className="btn-secondary" onClick={() => insertDate(0)}><Plus size={14}/> 수업 추가</button>}
       </div>}
-      {!selectedClass ? <div className="flex h-full items-center justify-center text-gray-400">왼쪽에서 강의실을 선택하세요.</div> : <div className="w-max pr-32"><table ref={tableRef} className="records-table border-collapse text-left text-sm" style={{ tableLayout: 'fixed', width: tableTotalWidth, minWidth: tableTotalWidth }}>
+      {!selectedClass ? <div className="flex h-full items-center justify-center text-gray-400">왼쪽에서 강의실을 선택하세요.</div> : <div className="w-max pr-32"><table ref={tableRef} className="records-table text-left text-sm" style={{ tableLayout: 'fixed', width: tableTotalWidth, minWidth: tableTotalWidth }}>
         <colgroup>{tableColumnWidths.map((width, index) => <col key={index} style={{ width, minWidth: width }}/>)}</colgroup>
         <thead className="sticky top-0 z-20 bg-gray-50 shadow-sm"><tr><RecordsFrozenHeader layout={frozenLayout} rowSpan={hasDateColumns ? 2 : 1} allSelected={allStudentsSelected} onToggleAll={toggleAllStudents} onResize={handleColumnResizeStart}/>{hasDateColumns && visibleDates.map(dateHeader)}{views.has('comprehensive') && <th rowSpan={hasDateColumns ? 2 : 1} className="relative border-b border-r bg-amber-50/60 px-4 py-3 text-center font-semibold text-gray-800 select-none" style={{ width: comprehensiveWidth, minWidth: comprehensiveWidth }}>활동 종합 기록<div className="records-table-column-resize-handle absolute bottom-0 right-0 top-0 z-10 cursor-col-resize bg-transparent" onMouseDown={event => handleColumnResizeStart(event, '_comprehensive', 320)}/></th>}</tr>{hasDateColumns && <tr>{visibleDates.map((date, index) => <Fragment key={date.id}>{dateSubHeaders(date, index)}</Fragment>)}</tr>}</thead>
-        <tbody className="divide-y divide-gray-100">{students.map(student => { const { classNum, seatNum } = classAndSeat(student.student_num); const rowHeight = rowHeights[String(student.id)] ? rowHeights[String(student.id)] + 10 : undefined; return <tr key={student.id} data-find-student={student.id} tabIndex={-1} className={`records-table-row ${findTargetClass}`} style={{ height: rowHeight }}><RecordsFrozenStudentCells layout={frozenLayout} rowKey={student.id} classNum={classNum} studentNum={seatNum} name={student.name} selected={selectedStudentIds.has(student.id)} onToggle={() => toggleStudentSelection(student.id)} renderResizeHandles={renderCellResizeHandles}/>{hasDateViews && visibleDates.map(date => <Fragment key={date.id}>{dateCells(student, date)}</Fragment>)}{views.has('comprehensive') && comprehensiveCell(student)}</tr>; })}
+        <tbody>{students.map(student => { const { classNum, seatNum } = classAndSeat(student.student_num); const rowHeight = rowHeights[String(student.id)] ? rowHeights[String(student.id)] + 10 : undefined; return <tr key={student.id} data-find-student={student.id} tabIndex={-1} className={`records-table-row ${findTargetClass}`} style={{ height: rowHeight }}><RecordsFrozenStudentCells layout={frozenLayout} rowKey={student.id} classNum={classNum} studentNum={seatNum} name={student.name} selected={selectedStudentIds.has(student.id)} onToggle={() => toggleStudentSelection(student.id)} renderResizeHandles={renderCellResizeHandles}/>{hasDateViews && visibleDates.map(date => <Fragment key={date.id}>{dateCells(student, date)}</Fragment>)}{views.has('comprehensive') && comprehensiveCell(student)}</tr>; })}
           {hasDateViews && visibleDates.length > 0 && <tr className="h-10 bg-gray-50/60"><td colSpan={4} className="border-r"/>{visibleDates.map(date => <td key={`delete-${date.id}`} colSpan={dateColumnCount} className="border-r text-center">{!excelMode && date.source_mode === 'app' && <button type="button" className="rounded p-1.5 text-red-500 hover:bg-red-50" title={`${date.activity_date} 수업 삭제`} aria-label={`${date.activity_date} 수업 삭제`} onClick={() => void deleteDate(date)}><Trash2 size={14}/></button>}</td>)}{views.has('comprehensive') && <td className="border-r"/>}</tr>}
         </tbody>
       </table></div>}

@@ -1,63 +1,84 @@
-import { isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Children, createContext, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronsRight } from 'lucide-react';
 import { Tooltip } from './Tooltip';
 
+export interface ToolbarItem {
+  key: string;
+  control: ReactNode;
+  menu: ReactNode;
+  measure: ReactNode;
+}
+
 interface ToolbarOverflowProps {
-  controls: ReactNode[];
+  items?: ToolbarItem[];
+  controls?: ReactNode[];
+  pinned?: ReactNode[];
   heading?: ReactNode;
-  actionsStart?: number;
-  trailingControl?: ReactNode;
+  leadingControl?: ReactNode;
+  alignEnd?: boolean;
   className: string;
 }
 
-export function ToolbarOverflow({ controls, heading, actionsStart, trailingControl, className }: ToolbarOverflowProps) {
-  const hasHeading = Boolean(heading);
-  const controlKeys = JSON.stringify(controls.map(control => isValidElement(control) ? control.key : control));
+export const ToolbarMenuContext = createContext<(() => void) | null>(null);
+
+export function ToolbarOverflow({ items, controls, pinned, heading, leadingControl, alignEnd, className }: ToolbarOverflowProps) {
+  const entries = items ?? Children.toArray(controls).map((control, index) => ({
+    key: isValidElement(control) ? String(control.key ?? index) : String(index),
+    control, menu: control, measure: control,
+  }));
   const [visibleCount, setVisibleCount] = useState(0);
   const [overflowOpen, setOverflowOpen] = useState(false);
-  const headerRef = useRef<HTMLDivElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
+  const pinnedRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
   const overflowButtonRef = useRef<HTMLButtonElement>(null);
   const overflowPanelRef = useRef<HTMLDivElement>(null);
-  const trailingRef = useRef<HTMLDivElement>(null);
   const overflowId = useId();
-  const hasOverflow = visibleCount < controls.length;
-  const hasTrailing = Boolean(trailingControl);
+  const hasOverflow = visibleCount < entries.length;
+  const hasPinned = Boolean(leadingControl || pinned?.length);
+  const hasHeading = Boolean(heading);
+  const keys = JSON.stringify(entries.map(item => item.key));
 
   useLayoutEffect(() => {
-    const header = headerRef.current!;
     const row = rowRef.current!;
+    const measurement = measureRef.current!;
     const overflowButton = overflowButtonRef.current!;
-    const items = Array.from(header.querySelectorAll<HTMLElement>('[data-header-control]'));
+    const controls = Array.from(measurement.children);
     const measure = () => {
       const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
-      const reservedTail = trailingRef.current ? trailingRef.current.offsetWidth + gap : 0;
-      const space = row.clientWidth - reservedTail - (hasHeading ? 96 + gap : 0);
-      const widths = items.map(item => item.getBoundingClientRect().width);
-      const fullWidth = widths.reduce((sum, width, index) => sum + width + (index ? gap : 0), 0);
-      if (fullWidth <= space) {
-        setVisibleCount(items.length);
+      const fixedWidth = pinnedRef.current?.getBoundingClientRect().width ?? 0;
+      const available = row.clientWidth - fixedWidth - (fixedWidth ? gap : 0);
+      const widths = controls.map(item => item.getBoundingClientRect().width);
+      const listWidth = widths.reduce((total, width, index) => total + width + (index ? gap : 0), 0);
+      const headingWidth = hasHeading ? 96 + gap : 0;
+      if (listWidth + headingWidth <= available || (widths.length === 1 && listWidth + gap <= available)) {
+        setVisibleCount(widths.length);
         return;
       }
-      let remaining = space - overflowButton.offsetWidth;
-      const firstOverflow = widths.findIndex(width => {
+      let remaining = available - overflowButton.offsetWidth - headingWidth;
+      const firstHidden = widths.findIndex(width => {
         remaining -= width + gap;
         return remaining < 0;
       });
-      setVisibleCount(firstOverflow === -1 ? items.length : firstOverflow);
+      setVisibleCount(firstHidden === -1 ? widths.length : firstHidden);
     };
-
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(row);
-    if (trailingRef.current) observer.observe(trailingRef.current);
-    items.forEach(item => observer.observe(item));
+    observer.observe(measurement);
+    if (pinnedRef.current) observer.observe(pinnedRef.current);
+    controls.forEach(item => observer.observe(item));
     return () => observer.disconnect();
-  }, [controlKeys, hasHeading, hasTrailing, visibleCount]);
+  }, [keys, hasPinned, hasHeading]);
 
   useLayoutEffect(() => {
     overflowPanelRef.current!.inert = !overflowOpen || !hasOverflow;
-  }, [hasOverflow, overflowOpen]);
+  }, [overflowOpen, hasOverflow]);
+
+  const dismiss = () => {
+    if (overflowPanelRef.current?.contains(document.activeElement)) overflowButtonRef.current?.focus();
+    setOverflowOpen(false);
+  };
 
   useEffect(() => {
     if (!hasOverflow) setOverflowOpen(false);
@@ -71,50 +92,47 @@ export function ToolbarOverflow({ controls, heading, actionsStart, trailingContr
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [hasOverflow, overflowOpen]);
 
-  const renderControl = (control: ReactNode, index: number, alignActions = false) => (
-    <div
-      key={isValidElement(control) ? control.key : index}
-      data-header-control
-      className={`w-max shrink-0 whitespace-nowrap ${alignActions ? 'ml-auto' : ''}`}
-    >
-      {control}
-    </div>
-  );
-
   return (
-    <div ref={headerRef} className={`page-header min-w-0 shrink-0 ${className}`} onKeyDown={event => {
+    <div className={`page-header min-w-0 shrink-0 ${className}`} onKeyDown={event => {
       if (event.key === 'Escape' && overflowOpen) {
         event.stopPropagation();
-        setOverflowOpen(false);
-        overflowButtonRef.current?.focus();
+        dismiss();
       }
     }}>
       <div ref={rowRef} className="toolbar-row relative flex min-h-9 min-w-0 items-center gap-2">
+        {hasPinned && <div ref={pinnedRef} className="toolbar-pinned-controls flex shrink-0 items-center gap-2">
+          {leadingControl}
+          <div className="flex items-center gap-2 empty:hidden">
+            {Children.map(pinned, control => <div data-header-control className="shrink-0">{control}</div>)}
+          </div>
+        </div>}
         {heading}
-        {controls.slice(0, visibleCount).map((control, index) => renderControl(control, index, index === actionsStart))}
-        <Tooltip content="숨겨진 도구" align="end" className={`shrink-0 ${actionsStart === undefined || visibleCount <= actionsStart ? 'ml-auto' : ''} ${hasOverflow ? '' : 'invisible !absolute right-0'}`}>
-          <button
-            ref={overflowButtonRef}
-            type="button"
-            className="page-header-overflow-trigger toolbar-action"
-            aria-label="숨겨진 도구"
-            aria-controls={overflowId}
-            aria-expanded={overflowOpen && hasOverflow}
-            onClick={() => setOverflowOpen(open => !open)}
-          >
+        {entries.slice(0, visibleCount).map((item, index) => (
+          <div key={item.key} data-header-control className={`w-max shrink-0 whitespace-nowrap ${alignEnd && index === 0 ? 'ml-auto' : ''}`}>{item.control}</div>
+        ))}
+        <Tooltip content="숨겨진 도구" align="end"
+          className={`shrink-0 ${(!alignEnd || visibleCount === 0) ? 'ml-auto' : ''} ${hasOverflow ? '' : 'invisible !absolute right-0'}`}>
+          <button ref={overflowButtonRef} type="button" className="page-header-overflow-trigger toolbar-action"
+            aria-label="숨겨진 도구" aria-controls={overflowId} aria-haspopup={items ? 'menu' : undefined} aria-expanded={overflowOpen && hasOverflow}
+            onClick={() => setOverflowOpen(open => !open)}>
             <ChevronsRight size={18} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </Tooltip>
-        {trailingControl && <div ref={trailingRef} className={`shrink-0 ${!hasOverflow && visibleCount <= (actionsStart ?? 0) ? 'ml-auto' : ''}`}>{trailingControl}</div>}
+        <div ref={measureRef} aria-hidden="true" className="toolbar-measurement invisible absolute flex w-max gap-2">
+          {entries.map(item => <div key={item.key} className="w-max shrink-0 whitespace-nowrap">{item.measure}</div>)}
+        </div>
       </div>
-      <div
-        ref={overflowPanelRef}
-        id={overflowId}
-        role="group"
-        aria-label="숨겨진 도구 모음"
-        className={`page-header-overflow-panel z-40 flex w-max max-w-[min(20rem,calc(100vw-2rem))] flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white p-2 shadow-lg ${overflowOpen && hasOverflow ? '' : 'invisible pointer-events-none'}`}
-      >
-        {controls.slice(visibleCount).map((control, index) => renderControl(control, visibleCount + index))}
+      <div ref={overflowPanelRef} id={overflowId} role={items ? 'menu' : 'group'} aria-label="숨겨진 도구 모음"
+        className={`page-header-overflow-panel z-40 flex w-max max-w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-gray-200 bg-white p-1.5 shadow-lg ${items ? 'min-w-40 flex-col' : 'flex-wrap gap-2'} ${overflowOpen && hasOverflow ? '' : 'invisible pointer-events-none'}`}
+        onClick={event => {
+          if (event.target instanceof Element && event.target.closest('[data-dismiss-toolbar-menu]')) dismiss();
+        }}
+        onChange={event => {
+          if (event.target instanceof HTMLInputElement && event.target.type === 'file') dismiss();
+        }}>
+        <ToolbarMenuContext.Provider value={items ? dismiss : null}>
+          {entries.slice(visibleCount).map(item => <div key={item.key} role={items ? 'none' : undefined}>{item.menu}</div>)}
+        </ToolbarMenuContext.Provider>
       </div>
     </div>
   );

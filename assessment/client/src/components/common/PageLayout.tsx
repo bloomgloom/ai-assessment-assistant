@@ -1,8 +1,10 @@
-import { isValidElement, ReactNode } from 'react';
+import { isValidElement, ReactNode, useContext } from 'react';
 import { PageHeader, type PageHeaderProps } from './PageHeader';
 import { PageTabs, PageTabsConfig } from './PageTabs';
 import { PageTreeSidebar, PageTreeSidebarConfig } from './PageTreeSidebar';
 import { TreeNodeLike } from './TreeNodeView';
+import { AppSidebarContext } from './AppSidebarToggle';
+import { AppSidebarTree, AppSidebarTreeContext } from './AppSidebarTree';
 
 type PageLayoutSidebar<T extends TreeNodeLike<T>> = ReactNode | PageTreeSidebarConfig<T>;
 
@@ -17,12 +19,6 @@ interface PageLayoutProps<T extends TreeNodeLike<T>> {
 
 function isSidebarConfig<T extends TreeNodeLike<T>>(sidebar: PageLayoutSidebar<T>): sidebar is PageTreeSidebarConfig<T> {
   return !!sidebar && typeof sidebar === 'object' && !isValidElement(sidebar) && 'title' in sidebar && 'tree' in sidebar;
-}
-
-function renderSidebar<T extends TreeNodeLike<T>>(sidebar: PageLayoutSidebar<T>) {
-  if (!isSidebarConfig(sidebar)) return sidebar;
-
-  return <PageTreeSidebar config={sidebar} />;
 }
 
 function isTabsConfig(tabs: ReactNode | PageTabsConfig<any> | null | undefined): tabs is PageTabsConfig<any> {
@@ -43,11 +39,15 @@ export function PageLayout<T extends TreeNodeLike<T>>({
   className = '',
   mainClassName = '',
 }: PageLayoutProps<T>) {
+  const slots = useContext(AppSidebarTreeContext);
+  const appSidebar = useContext(AppSidebarContext);
+  const hasTree = isSidebarConfig(sidebar);
+  const showAppMenuToggle = Boolean(appSidebar?.collapsed && (slots || !sidebar));
   return (
-    <div data-tree={isSidebarConfig(sidebar)} className={`page-layout flex h-screen overflow-hidden bg-gray-50 ${className}`}>
-      {renderSidebar(sidebar)}
+    <div className={`page-layout flex h-screen overflow-hidden bg-gray-50 ${className}`}>
+      {hasTree ? (slots ? <AppSidebarTree key={slots.activePath} config={sidebar} slots={slots} /> : <PageTreeSidebar config={sidebar} />) : sidebar}
       <div className={`page-layout-main flex-1 min-w-0 flex flex-col overflow-hidden ${mainClassName}`}>
-        {header && <PageHeader {...header} showAppMenuToggle={!sidebar} />}
+        {(header || showAppMenuToggle) && <PageHeader {...header} showAppMenuToggle={showAppMenuToggle} />}
         {renderTabs(tabs)}
         {children}
       </div>

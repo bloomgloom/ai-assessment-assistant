@@ -118,7 +118,7 @@ export function useWrittenExamWorkspace(
   };
   const uploadAction = (kind: 'items' | 'paper' | 'restore'): PageHeaderAction => ({
     type: 'file', kind: kind === 'restore' ? 'restore' : 'upload', key: kind,
-    title: kind === 'restore' ? '복원' : kind === 'items' ? '문항정보표 엑셀 업로드' : '원안지 파일 업로드',
+    title: kind === 'restore' ? '복원' : kind === 'items' ? '문항정보표 업로드' : '원안지 파일 업로드',
     accept: kind === 'restore' ? '.zip' : kind === 'items' ? '.xlsx' : '.hwpx,.docx,.pdf',
     allowBackupFolder: kind === 'restore',
     disabled: busy,
@@ -152,22 +152,16 @@ export function useWrittenExamWorkspace(
   const actions: PageHeaderAction[] = [
     ...(kind === 'items' ? [{
       kind: 'save' as const, key: 'save-written-items',
-      disabled: busy || !dirty, onClick: save, title: '문항정보표 저장',
+      disabled: busy || !dirty, onClick: save, title: '저장',
     }] : []),
     uploadAction(kind),
     {
-      kind: 'download', key: 'download-written', disabled: busy || !doc,
+      kind: 'download', key: 'download-written', disabled: busy || !doc || dirty,
       title: kind === 'items' ? '문항정보표 엑셀 다운로드' : '원안지 파일 다운로드',
       onClick: () => {
-        if (!doc) return;
+        if (!doc || dirty) return;
         const url = '/api' + endpoint('/file/' + kind) + '&download=1';
-        void operation(async () => {
-          if (kind === 'items' && dirty) {
-            await persistItems();
-            receive((await api.get<ExamState>(endpoint())).data);
-          }
-          await downloadUrl(url, doc.filename);
-        }, false);
+        void operation(() => downloadUrl(url, doc.filename), false);
       },
     },
     uploadAction('restore'),

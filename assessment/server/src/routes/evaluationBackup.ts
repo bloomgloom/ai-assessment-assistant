@@ -22,6 +22,8 @@ const areaWhere = subjectWhere + ' AND domain_name=?';
 const subjectRecord = '__SUBJECT_COMPREHENSIVE__';
 const standards = ['domain_name', 'code', 'content', 'level', 'description', 'credit'];
 const ratios = ['eval_type', 'name', 'reflected', 'ratio', 'max_score', 'credit', 'sort_order', '자동 생성 지시사항'];
+const ratioChatSheet = '반영비율 AI 채팅';
+const ratioChatColumns = ['AI 채팅'];
 const plans = ['차시', '진도', '내용', '메모', '종류', '산출물', '프롬프트'];
 const planLink = ['관리 방식', '파일 링크', '연결 파일명'];
 const activityRecord = ['common_prompt', 'practice_prompt', 'inquiry_prompt', 'concept_prompt', 'other_prompt', 'record_chat'];
@@ -86,16 +88,22 @@ async function exportSubject(book: ExcelJS.Workbook, scope: Scope) {
   const planRows = linked ? [] : await readPlanRows(scope, settings);
   const link = settings.source_filepath || settings.excel_path || '';
   if (linked && !link) throw new Error('차시별 진도계획의 파일 연결 정보가 없습니다.');
-  const [standardRows, ratioRows, ratioPrompt, commentRows] = await Promise.all([
+  const [standardRows, ratioRows, ratioPrompts, commentRows] = await Promise.all([
     rowsOf('achievement_standards', standards, subjectWhere, args, 'code,level,id'),
     rowsOf('subject_domains', ratios.slice(0, -1), `${subjectWhere} AND sort_order>=0`, args, 'sort_order,id'),
-    queryOne<{ prompt: string }>(`SELECT prompt FROM domain_ai_prompts WHERE ${areaWhere} AND prompt_key='subject_domains'`, [...args, subjectRecord]),
+    queryAll<{ prompt_key: string; prompt: string }>(
+      `SELECT prompt_key,prompt FROM domain_ai_prompts WHERE ${areaWhere} AND prompt_key IN ('subject_domains','chat:ratio')`,
+      [...args, subjectRecord]
+    ),
     rowsOf('domain_comments', comments, `${areaWhere} AND type IN ('세특','종합')`, [...args, subjectRecord], 'sort_order,id'),
   ]);
   backupSheet(book, '성취 기준', standards, standardRows);
-  const ratioSheet = ratioRows.map((row, index) => [...row, index === 0 ? ratioPrompt?.prompt ?? '' : '']);
-  if (!ratioSheet.length && ratioPrompt?.prompt) ratioSheet.push(['', '', '', '', '', '', '', ratioPrompt.prompt]);
+  const ratioPrompt = ratioPrompts.find(item => item.prompt_key === 'subject_domains')?.prompt ?? '';
+  const ratioChat = ratioPrompts.find(item => item.prompt_key === 'chat:ratio')?.prompt;
+  const ratioSheet = ratioRows.map((row, index) => [...row, index === 0 ? ratioPrompt : '']);
+  if (!ratioSheet.length && ratioPrompt) ratioSheet.push(['', '', '', '', '', '', '', ratioPrompt]);
   backupSheet(book, '반영비율-만점관리', ratios, ratioSheet);
+  if (ratioChat) backupSheet(book, ratioChatSheet, ratioChatColumns, [[ratioChat]]);
   backupSheet(book, '차시별 진도계획', [...plans, ...planLink], linked
     ? [[...plans.map(() => ''), settings.source_filepath ? '보관 파일 링크' : '외부 파일 링크', link,
       settings.source_filename || path.basename(link)]]
@@ -220,6 +228,9 @@ async function restoreSubject(book: ExcelJS.Workbook, scope: Scope) {
   const args = subjectArgs(scope);
   const ratioSettings = ratioRows.map(row => String(row[7])).filter(Boolean);
   if (ratioSettings.length > 1) throw new Error('반영비율 시트의 자동 생성 지시사항이 중복되었습니다.');
+  const ratioChatRows = book.getWorksheet(ratioChatSheet) ? readBackupSheet(book, ratioChatSheet, ratioChatColumns) : [];
+  if (ratioChatRows.length > 1) throw new Error('반영비율 AI 채팅 시트에는 한 행만 있어야 합니다.');
+  const ratioChat = ratioChatRows[0]?.[0];
   const oldNames = await queryAll<{ eval_type: string; name: string; source_filename: string }>(
     `SELECT eval_type,name,source_filename FROM subject_domains WHERE ${subjectWhere}`, args
   );
@@ -250,7 +261,7 @@ async function restoreSubject(book: ExcelJS.Workbook, scope: Scope) {
     sql(`DELETE FROM achievement_standards WHERE ${subjectWhere}`, args),
     sql(`DELETE FROM subject_domains WHERE ${subjectWhere}`, args),
     sql(`DELETE FROM domain_comments WHERE ${areaWhere} AND type IN ('세특','종합')`, [...args, subjectRecord]),
-    sql(`DELETE FROM domain_ai_prompts WHERE ${areaWhere} AND prompt_key='subject_domains'`, [...args, subjectRecord]),
+    sql(`DELETE FROM domain_ai_prompts WHERE ${areaWhere} AND prompt_key IN ('subject_domains','chat:ratio')`, [...args, subjectRecord]),
     sql(`INSERT INTO subject_plan_settings(${subjectColumns},${settingsColumns.join(',')})
       VALUES(${Array(args.length + settingsValues.length).fill('?').join(',')})
       ON CONFLICT(${subjectColumns}) DO UPDATE SET ${settingsColumns.map(column => `${column}=excluded.${column}`).join(',')},updated_at=datetime('now')`, [...args, ...settingsValues]),
@@ -260,6 +271,7 @@ async function restoreSubject(book: ExcelJS.Workbook, scope: Scope) {
     restoredRatios.length ? restoredRatios : [['', '', 'X', 0, 0, 0, -1, '']]);
   insertRows(statements, 'domain_comments', areaColumns, [...args, subjectRecord], comments, commentRows);
   if (ratioSettings[0]) insertRows(statements, 'domain_ai_prompts', areaColumns, [...args, subjectRecord], ['prompt_key', 'prompt'], [['subject_domains', ratioSettings[0]]]);
+  if (ratioChat) insertRows(statements, 'domain_ai_prompts', areaColumns, [...args, subjectRecord], ['prompt_key', 'prompt'], [['chat:ratio', ratioChat]]);
   if (!linkMode) {
     statements.push(sql(`DELETE FROM lesson_plans WHERE ${subjectWhere}`, args));
     insertRows(statements, 'lesson_plans', subjectColumns, args,

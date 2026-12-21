@@ -5,7 +5,6 @@ import { useAiBatchStore } from '../../stores/aiBatchStore';
 import { useRecordsUnsavedStore } from '../../stores/recordsUnsavedStore';
 import { Loader2 } from 'lucide-react';
 import { RECORDS_CELL_HOVER_DELAY_MS, RECORDS_GUIDE_KEY, RECORDS_LAST_CLASS_KEY, RECORDS_PAGE_TEXT, RECORDS_VIEW_PREFS_PREFIX, SUBJECT_COMPREHENSIVE_DOMAIN, isWrittenExamFilter, writtenExamFilter } from './constants';
-import { RecordsCollapsedTree } from './RecordsCollapsedTree';
 import { ClassItem, ContentItem, EvalItem, RecordsTreeNode, ScoreHistoryItem, ScoringContent, SpellcheckResult, Student, WrittenExam, WrittenExamScore } from './types';
 import { useRecordsHeader } from './useRecordsHeader';
 import { useAiEnabled } from '../../hooks/useAiEnabled';
@@ -22,10 +21,11 @@ import { RecordsFrozenHeader, RecordsFrozenStudentCells, recordsFrozenLayout } f
 import { ClaudeBatchResultsDialog } from '../../components/common/ClaudeBatchResultsDialog';
 import { bulkExistingPolicyActions, isExistingArtifactsConflict, type BulkExistingPolicy } from '../../lib/bulkArtifactImport';
 import { useRecordActions } from '../../hooks/useRecordActions';
-import { PageTreeToggle } from '../../components/common/PageTreeSidebarTitle';
 import { ScoringReasonPopover } from './ScoringReasonPopover';
 import { achievementLevel, calculateGradeTotal, calculateRelativeGrades, GradeCohort, isFiveGradeCohort } from './gradeAnalysis';
 import { RankGradeValue } from './RankGradeValue';
+import { useRememberedScroll } from '../../hooks/useRememberedScroll';
+import { useStudentSelection } from './useStudentSelection';
 import { RecordsFindDialog } from './RecordsFindDialog';
 import { ContentHistoryCell } from './ContentHistoryCell';
 import { findTargetClass, useRecordsFindTarget } from './useRecordsFindTarget';
@@ -84,6 +84,7 @@ interface RecordsViewPrefs {
   writtenViewKeys?: Record<number, string>;
   showScoring?: boolean;
   showComments?: boolean;
+  showActivity?: boolean;
   showComprehensive?: boolean;
   domainFilter?: string;
 }
@@ -189,11 +190,13 @@ export function useRecordsPage() {
   const [spellcheckStopping, setSpellcheckStopping] = useState(false);
   const [showScoring, setShowScoring] = useState(true);
   const [showComments, setShowComments] = useState(true);
+  const [showActivity, setShowActivity] = useState(false);
   const [showComprehensive, setShowComprehensive] = useState(true);
   const [domainFilter, setDomainFilter] = useState<string>('all');
   const [showFind, setShowFind] = useState(false);
-  const [selectedStudentIds, setSelectedStudentIds] = useState<Set<number>>(new Set());
-  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const tableViewKey = `records:${selectedClass?.id ?? 0}`;
+  const [selectedStudentIds, setSelectedStudentIds] = useStudentSelection(tableViewKey, students);
+  const tableScrollRef = useRememberedScroll<HTMLDivElement>(tableViewKey, !!selectedClass && !loadingClass && students.length > 0);
   const [deleting, setDeleting] = useState(false);
   const [showClaudeBatchDialog, setShowClaudeBatchDialog] = useState(false);
   const [bulkZipResult, setBulkZipResult] = useState<BulkZipUploadResult | null>(null);
@@ -368,7 +371,6 @@ export function useRecordsPage() {
     }
     if (selection !== classSelectionRef.current) return null;
     setStudents(sData);
-    setSelectedStudentIds(new Set());
     setEvalItemsMap(eMap);
     setCommentsItemsMap(siMap);
     setWrittenExams(writtenData.exams || []);
@@ -417,6 +419,7 @@ export function useRecordsPage() {
         || (savedPrefs?.showScoring ?? (savedPrefs?.showWritten === true || hasPerformanceScoring || hasWrittenExam))
     );
     const restoredShowComments = savedPrefs?.showComments ?? defaultShowComments;
+    const restoredShowActivity = savedPrefs?.showActivity === true;
     const restoredShowComprehensive = savedPrefs?.showComprehensive ?? true;
     const allowedDomains = [
       ...fixedDomains.map((d: any) => d.name),
@@ -427,12 +430,11 @@ export function useRecordsPage() {
     const restoredDomain = allowedDomains.includes(focused) ? focused
       : savedPrefs?.domainFilter && allowedDomains.includes(savedPrefs.domainFilter) ? savedPrefs.domainFilter : 'all';
     const finalShowComments = defaultShowComments ? restoredShowComments : false;
-    const finalShowComprehensive = !finalShowScoring && !finalShowComments && !restoredShowComprehensive
-      ? true
-      : restoredShowComprehensive;
+    const finalShowComprehensive = restoredShowComprehensive || (!finalShowScoring && !finalShowComments && !restoredShowActivity);
     setDomainFilter(restoredDomain);
     setShowScoring(finalShowScoring);
     setShowComments(finalShowComments);
+    setShowActivity(restoredShowActivity);
     setShowComprehensive(finalShowComprehensive);
     setLoadingClass(false);
   }, [isDirty, loadDomainData, subjects]);
@@ -1287,7 +1289,8 @@ export function useRecordsPage() {
       setShowComments(true);
       if (domainFilter !== 'all' && domainFilter !== field.domain) setDomainFilter('all');
     }
-    if (field?.type === 'activity' || field?.type === 'comprehensive') setShowComprehensive(true);
+    if (field?.type === 'activity') setShowActivity(true);
+    if (field?.type === 'comprehensive') setShowComprehensive(true);
     setFindTarget(target);
   };
 
@@ -1312,7 +1315,8 @@ export function useRecordsPage() {
       });
     }),
     ...(showScoring ? [grandTotalWidth, achievementWidth, rankGradeWidth] : []),
-    ...(showComprehensive ? [activityWidth, compWidth, compCountWidth, compSpellWidth] : []),
+    ...(showActivity ? [activityWidth] : []),
+    ...(showComprehensive ? [compWidth, compCountWidth, compSpellWidth] : []),
   ];
   const tableTotalWidth = tableColumnWidths.reduce((sum, width) => sum + width, 0);
   const selectedSubject = selectedClass
@@ -1387,8 +1391,8 @@ export function useRecordsPage() {
     if (!selectedClass || loadingClass) return;
     if (!canShowScoring && showScoring) setShowScoring(false);
     if (!canShowComments && showComments) setShowComments(false);
-    if (!showScoring && !showComments && !showComprehensive) setShowComprehensive(true);
-  }, [selectedClass, loadingClass, canShowScoring, canShowComments, showScoring, showComments, showComprehensive]);
+    if (!showScoring && !showComments && !showActivity && !showComprehensive) setShowComprehensive(true);
+  }, [selectedClass, loadingClass, canShowScoring, canShowComments, showScoring, showComments, showActivity, showComprehensive]);
 
   useEffect(() => {
     if (loadingClass || domainFilter === 'all') return;
@@ -1412,10 +1416,11 @@ export function useRecordsPage() {
       showScoring,
       writtenViewKeys: { ...writtenViewKeys, [selectedClass.id]: writtenViewKey(selectedClass.id, writtenExams) },
       showComments,
+      showActivity,
       showComprehensive,
       domainFilter,
     });
-  }, [selectedClass, loadingClass, showScoring, showComments, showComprehensive, domainFilter, writtenExams]);
+  }, [selectedClass, loadingClass, showScoring, showComments, showActivity, showComprehensive, domainFilter, writtenExams]);
 
   const recordsHeader = useRecordsHeader({
     selectedClass,
@@ -1423,6 +1428,7 @@ export function useRecordsPage() {
     writtenExams,
     showScoring,
     showComments,
+    showActivity,
     showComprehensive,
     claudeBatchJobCount: classClaudeBatchJobs.length,
     canShowScoring,
@@ -1430,6 +1436,7 @@ export function useRecordsPage() {
     canGenerateInFilter,
     setShowScoring,
     setShowComments,
+    setShowActivity,
     setShowComprehensive,
     domainFilter,
     setDomainFilter,
@@ -1461,12 +1468,9 @@ export function useRecordsPage() {
   return {
     sidebar: {
         title: RECORDS_PAGE_TEXT.sidebarTitle,
-        collapsed: recordsTree.collapsed,
-        footerAction: <PageTreeToggle collapsed={recordsTree.collapsed} onClick={recordsTree.toggleCollapsed} />,
         upload: {
           label: RECORDS_PAGE_TEXT.uploadLabel,
           loading: recordsUpload.uploadingFiles,
-          hideLabel: recordsTree.collapsed,
           input: (
             <input
               ref={recordsUpload.classFilesRef}
@@ -1479,7 +1483,7 @@ export function useRecordsPage() {
             />
           ),
         },
-        notices: recordsTree.collapsed ? [] : [
+        notices: [
           {
             type: 'guide' as const,
             visible: showGuide,
@@ -1491,50 +1495,40 @@ export function useRecordsPage() {
           },
           { type: 'message' as const, visible: !!recordsUpload.uploadMsg, tone: recordsUpload.uploadMsg?.type || 'success', text: recordsUpload.uploadMsg?.text },
         ],
-        tree: recordsTree.collapsed ? (
-          <RecordsCollapsedTree
-            classes={classes}
-            selectedClassId={selectedClass?.id}
-            getNodeOpen={recordsTree.getNodeOpen}
-            onToggleOpen={recordsTree.toggleNodeOpen}
-            onSelectClass={item => { if (!editingLocked) void handleSelectClass(item); }}
-          />
-        ) : (
-          {
-            nodes: recordsTree.tree,
-            empty: <p className="text-xs text-gray-400 text-center py-8">{RECORDS_PAGE_TEXT.emptyTree}</p>,
-            node: {
-              selected: (item: RecordsTreeNode) => item.kind === 'room' && selectedClass?.id === item.classItem?.id,
-              clickable: (item: RecordsTreeNode) => !editingLocked && item.kind === 'room' && !!item.classItem,
-              onSelect: (item: RecordsTreeNode) => !editingLocked && item.classItem && handleSelectClass(item.classItem),
-              openStates: recordsTree.openStates,
-              onToggleOpen: recordsTree.toggleNodeOpen,
-              actions: (item: RecordsTreeNode) => item.kind === 'room' && item.classItem ? [
-                {
-                  title: '채점 삭제',
-                  icon: 'trash' as const,
-                  variant: 'blue' as const,
-                  visible: item.classItem.scoring_filename ? 'always' as const : 'hidden' as const,
-                  onClick: (node: RecordsTreeNode) => handleDeleteScoring(node.classItem!),
-                },
-                {
-                  title: '세특 삭제',
-                  icon: 'trash' as const,
-                  variant: 'purple' as const,
-                  visible: item.classItem.comments_filename ? 'always' as const : 'hidden' as const,
-                  onClick: (node: RecordsTreeNode) => handleDeleteComments(node.classItem!),
-                },
-                {
-                  title: '지필 삭제',
-                  icon: 'trash' as const,
-                  variant: 'green' as const,
-                  visible: item.classItem.has_written_exam ? 'always' as const : 'hidden' as const,
-                  onClick: (node: RecordsTreeNode) => handleDeleteWrittenExam(node.classItem!),
-                },
-              ] : [],
-            },
-          }
-        ),
+        tree: {
+          nodes: recordsTree.tree,
+          empty: <p className="text-xs text-gray-400 text-center py-8">{RECORDS_PAGE_TEXT.emptyTree}</p>,
+          node: {
+            selected: (item: RecordsTreeNode) => item.kind === 'room' && selectedClass?.id === item.classItem?.id,
+            clickable: (item: RecordsTreeNode) => !editingLocked && item.kind === 'room' && !!item.classItem,
+            onSelect: (item: RecordsTreeNode) => !editingLocked && item.classItem && handleSelectClass(item.classItem),
+            openStates: recordsTree.openStates,
+            onToggleOpen: recordsTree.toggleNodeOpen,
+            actions: (item: RecordsTreeNode) => item.kind === 'room' && item.classItem ? [
+              {
+                title: '채점 삭제',
+                icon: 'trash' as const,
+                variant: 'blue' as const,
+                visible: item.classItem.scoring_filename ? 'always' as const : 'hidden' as const,
+                onClick: (node: RecordsTreeNode) => handleDeleteScoring(node.classItem!),
+              },
+              {
+                title: '세특 삭제',
+                icon: 'trash' as const,
+                variant: 'purple' as const,
+                visible: item.classItem.comments_filename ? 'always' as const : 'hidden' as const,
+                onClick: (node: RecordsTreeNode) => handleDeleteComments(node.classItem!),
+              },
+              {
+                title: '지필 삭제',
+                icon: 'trash' as const,
+                variant: 'green' as const,
+                visible: item.classItem.has_written_exam ? 'always' as const : 'hidden' as const,
+                onClick: (node: RecordsTreeNode) => handleDeleteWrittenExam(node.classItem!),
+              },
+            ] : [],
+          },
+        },
       },
     header: loadingClass ? null : {
         leading: recordsHeader.leading,
@@ -1543,10 +1537,11 @@ export function useRecordsPage() {
           ...recordsHeader.actions,
         ],
         hideTitle: true,
+        checkboxColumnWidth: frozenLayout.width.chk,
       },
     contentProps: {
       selected: !!selectedClass || loadingClass,
-      uploadNotice: recordsTree.collapsed && recordsUpload.uploadMsg?.type === 'error' ? recordsUpload.uploadMsg.text : undefined,
+      uploadNotice: recordsUpload.uploadMsg?.type === 'error' ? recordsUpload.uploadMsg.text : undefined,
       spellcheckProgress,
       spellcheckStopping,
       onStopSpellcheck: () => {
@@ -1609,7 +1604,7 @@ export function useRecordsPage() {
               <div className="w-max pr-32">
               <table
                 ref={tableRef}
-                className="records-table text-sm text-left border-collapse"
+                className="records-table text-sm text-left"
                 style={{ tableLayout: 'fixed', width: tableTotalWidth, minWidth: tableTotalWidth }}
               >
                 <colgroup>
@@ -1652,15 +1647,16 @@ export function useRecordsPage() {
                       </th>
                     ))}
 
-                    {/* Comp comments header */}
+                    {showActivity && (
+                      <th rowSpan={2} className="relative px-4 py-3 font-semibold text-gray-800 border-b border-r bg-amber-50/60 text-center select-none"
+                        style={{ width: activityWidth, minWidth: activityWidth }}>
+                        활동
+                        <div className="records-table-column-resize-handle absolute right-0 top-0 bottom-0 cursor-col-resize bg-transparent z-10"
+                          onMouseDown={e => handleResizeStart(e, '_activity', 280)} />
+                      </th>
+                    )}
                     {showComprehensive && (
                       <>
-                        <th rowSpan={2} className="relative px-4 py-3 font-semibold text-gray-800 border-b border-r bg-amber-50/60 text-center select-none"
-                          style={{ width: activityWidth, minWidth: activityWidth }}>
-                          활동
-                          <div className="records-table-column-resize-handle absolute right-0 top-0 bottom-0 cursor-col-resize bg-transparent z-10"
-                            onMouseDown={e => handleResizeStart(e, '_activity', 280)} />
-                        </th>
                         <th rowSpan={2} className="relative px-4 py-3 font-semibold text-gray-800 border-b border-r bg-blue-50/50 text-center select-none"
                           style={{ width: compWidth, minWidth: compWidth }}>
                           과목별세부능력및특기사항
@@ -1704,7 +1700,7 @@ export function useRecordsPage() {
                 </thead>
 
                 {/* ── BODY ── */}
-                <tbody className="divide-y divide-gray-100">
+                <tbody>
                   {students.map((s, rowIdx) => {
                     const compCommentsData = contents[`${s.id}_comments_${SUBJECT_COMPREHENSIVE_DOMAIN}`] || {};
                     const compCommentsText = compCommentsData.text || '';
@@ -1917,18 +1913,19 @@ export function useRecordsPage() {
                           );
                         })()}
 
-                        {/* Comp comments */}
+                        {showActivity && (
+                          <ContentHistoryCell data-find-field="_activity" tabIndex={-1}
+                            history={{ classId: selectedClass.id, studentId: s.id, kind: 'activity-comprehensive', scope: '', field: 'text', label: `${s.name} · 활동 종합` }}
+                            className={`group relative align-top p-1 border-r bg-amber-50/20 text-sm text-gray-700 ${findTargetClass}`}
+                            style={{ width: activityWidth, minWidth: activityWidth, height: rowTextareaHeight + RECORD_ROW_CELL_PADDING }}>
+                            <div className="absolute inset-1 overflow-auto whitespace-pre-wrap rounded p-1">
+                              {activitySummaries[s.id] || ''}
+                            </div>
+                            {renderCellResizeHandles(s.id, '_activity', 280)}
+                          </ContentHistoryCell>
+                        )}
                         {showComprehensive && (
                           <>
-                            <ContentHistoryCell data-find-field="_activity" tabIndex={-1}
-                              history={{ classId: selectedClass.id, studentId: s.id, kind: 'activity-comprehensive', scope: '', field: 'text', label: `${s.name} · 활동 종합` }}
-                              className={`group relative align-top p-1 border-r bg-amber-50/20 text-sm text-gray-700 ${findTargetClass}`}
-                              style={{ width: activityWidth, minWidth: activityWidth }}>
-                              <div className="absolute inset-1 overflow-auto whitespace-pre-wrap rounded p-1">
-                                {activitySummaries[s.id] || ''}
-                              </div>
-                              {renderCellResizeHandles(s.id, '_activity', 280)}
-                            </ContentHistoryCell>
                             <ContentHistoryCell data-find-field="_comp" tabIndex={-1}
                               history={{ classId: selectedClass.id, studentId: s.id, kind: 'comments', scope: SUBJECT_COMPREHENSIVE_DOMAIN, field: 'text', label: `${s.name} · 세특` }}
                               className={`group relative align-top p-1 border-r ${findTargetClass}`}

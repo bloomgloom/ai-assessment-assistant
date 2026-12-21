@@ -26,6 +26,7 @@ const ACTIVITY_KINDS = ['개념', '실습', '탐구', '기타', '제외'] as con
 interface ChatMessage { role: 'user' | 'assistant'; content: string }
 interface PlanSettings {
   record_mode: 'app' | 'excel'; source_filename: string; source_filepath: string;
+  excel_path?: string;
   common_prompt: string; practice_prompt: string; inquiry_prompt: string;
   concept_prompt: string; other_prompt: string; comprehensive_prompt: string;
   record_chat: string; comprehensive_chat: string; source_folder?: string;
@@ -70,17 +71,18 @@ function parseAiJson(value: unknown) {
   return JSON.parse(text);
 }
 
-function PromptCard({ label, value, onChange, placeholder, fillHeight = false }: {
+function PromptCard({ label, value, onChange, placeholder, fillHeight = false, common = false }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder: string;
   fillHeight?: boolean;
+  common?: boolean;
 }) {
-  return <div className={`${fillHeight ? 'flex h-full min-h-[420px] flex-col' : 'space-y-3'} rounded-lg border border-purple-200 bg-purple-50 p-4 shadow-sm`}>
-    <div className="flex h-9 items-center"><div className="text-sm font-semibold text-purple-800">{label}</div></div>
+  return <label className={`${fillHeight ? 'flex h-full min-h-[420px] flex-col' : 'block space-y-2'} rounded-lg border p-4 ${common ? 'criteria-common-card' : 'border-gray-200 bg-white'}`}>
+    <span className={`flex min-h-9 items-center text-sm font-semibold ${common ? 'criteria-common-title' : 'text-gray-800'}`}>{label}</span>
     <StableTextarea className={`textarea w-full resize-y bg-white text-sm leading-relaxed ${fillHeight ? 'mt-3 min-h-0 flex-1' : 'min-h-[96px]'}`} value={value} onChange={event => onChange(event.target.value)} placeholder={placeholder} />
-  </div>;
+  </label>;
 }
 
 function LessonPlansLayout({ embedded, sidebar, header, tabs, children }: {
@@ -160,7 +162,7 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
     }
   }, [embedded, selected]);
 
-  const load = async (scope: AcademicSubjectScope) => {
+  const load = async (scope: AcademicSubjectScope, mode: 'all' | 'plans' = 'all') => {
     const request = ++planRequest.current;
     setLoadingPlans(true);
     try {
@@ -168,10 +170,17 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
       if (request !== planRequest.current) return;
       const nextSettings = { ...emptySettings, ...data.settings } as PlanSettings;
       const nextRows = (data.rows || []) as PlanRow[];
-      setSettings(nextSettings);
+      if (mode === 'plans') {
+        const { record_mode, source_filename, source_filepath, excel_path, source_folder } = nextSettings;
+        const planSettings = { record_mode, source_filename, source_filepath, excel_path, source_folder };
+        setSettings(current => ({ ...current, ...planSettings }));
+        setSavedSettings(current => ({ ...current, ...planSettings }));
+      } else {
+        setSettings(nextSettings);
+        setSavedSettings(nextSettings);
+      }
       setRows(nextRows);
       setCheckedRows(new Set());
-      setSavedSettings(nextSettings);
       setSavedRows(nextRows);
       setMissing(data.missingSourceFiles || []);
       setLinkError(data.linkError || '');
@@ -184,8 +193,8 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   };
   useEffect(() => { if (selected) void load(selected); }, [selected?.year, selected?.semester, selected?.grade, selected?.subject, selected?.has_source]);
 
-  const isDirty = JSON.stringify(settings) !== JSON.stringify(savedSettings)
-    || (settings.record_mode === 'app' && JSON.stringify(rows) !== JSON.stringify(savedRows));
+  const plansDirty = settings.record_mode === 'app' && JSON.stringify(rows) !== JSON.stringify(savedRows);
+  const isDirty = plansDirty || JSON.stringify(settings) !== JSON.stringify(savedSettings);
   useEffect(() => {
     setHasUnsavedChanges(isDirty, 'lesson-plans');
     return () => setHasUnsavedChanges(false, 'lesson-plans');
@@ -212,10 +221,6 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
       setSelected(node.subject);
     },
     canAdd: () => false,
-    actions: node => node.kind === 'subject' && node.subject ? [{
-      title: node.subject.has_source ? '수업 일지 엑셀 연결 관리' : '수업 일지 엑셀 연결', icon: 'link', variant: node.subject.has_source ? 'blue' : 'neutral', visible: 'hover',
-      onClick: () => openLessonJournalLinkDialog(node.subject!),
-    }] : [],
     canDelete: node => node.kind === 'subject' && !!node.subject?.has_source,
     deleteSubject: async subject => {
       if (!canDiscardChanges()) return;
@@ -282,11 +287,11 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   };
 
   const handleRefresh = async () => {
-    if (!selected || !canDiscardChanges()) return;
+    if (!selected || (embeddedTab ?? tab) !== 'plans' || loadingPlans || saving || uploading) return;
+    if (plansDirty && !confirm('저장되지 않은 차시별 진도계획 변경 사항을 되돌리고 새로고침하시겠습니까?')) return;
     setRefreshing(true);
     try {
-      await reloadSubjects();
-      await load(selected);
+      await load(selected, 'plans');
     } finally { setRefreshing(false); }
   };
 
@@ -377,7 +382,10 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   const planWidths = Object.fromEntries(Object.entries(planColumnDefaults).map(([key, width]) => [key, columnWidth(key, width)])) as Record<keyof typeof planColumnDefaults, number>;
   const planTableWidth = Object.values(planWidths).reduce((sum, width) => sum + width, locked ? 0 : planSelectionWidth);
   const headerActions: PageHeaderAction[] | undefined = selected ? [
-    { kind: 'refresh', key: 'refresh', loading: refreshing, disabled: uploading, onClick: handleRefresh, title: '새로고침', ariaLabel: '새로고침' },
+    ...(activeLessonTab === 'plans' ? [{
+      kind: 'refresh' as const, key: 'refresh', loading: refreshing,
+      disabled: loadingPlans || saving || uploading, onClick: handleRefresh, title: '새로고침',
+    }] : []),
     { kind: 'save', key: 'save', loading: saving, disabled: saving, onClick: handleSave, title: '저장', ariaLabel: '저장' },
     { kind: 'restore', key: 'backup-upload', type: 'file', inputRef: backupInputRef, accept: '.xlsx', onChange: handleBackupUpload, disabled: uploading, title: '복원', ariaLabel: '수업 계획 복원' },
     { kind: 'backup', key: 'backup-download', onClick: handleBackupDownload, title: '백업', ariaLabel: '수업 계획 백업' },
@@ -388,17 +396,22 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
     const save = () => { void handleSave(); };
     const refresh = () => { void handleRefresh(); };
     const download = () => { void handlePlanDownload(); };
+    const link = () => {
+      if (embeddedTab === 'plans' && selected && canDiscardChanges()) openLessonJournalLinkDialog(selected);
+    };
     const uploadBackup = () => { backupInputRef.current?.click(); };
     const downloadBackup = () => { void handleBackupDownload(); };
     window.addEventListener('lesson-plan-save', save);
     window.addEventListener('lesson-plan-refresh', refresh);
     window.addEventListener('lesson-plan-download', download);
+    window.addEventListener('lesson-plan-link', link);
     window.addEventListener('lesson-plan-backup-upload', uploadBackup);
     window.addEventListener('lesson-plan-backup-download', downloadBackup);
     return () => {
       window.removeEventListener('lesson-plan-save', save);
       window.removeEventListener('lesson-plan-refresh', refresh);
       window.removeEventListener('lesson-plan-download', download);
+      window.removeEventListener('lesson-plan-link', link);
       window.removeEventListener('lesson-plan-backup-upload', uploadBackup);
       window.removeEventListener('lesson-plan-backup-download', downloadBackup);
     };
@@ -426,9 +439,9 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
       <div className="flex-1 min-h-0 overflow-hidden px-6 pb-6 pt-6">
         {activeLessonTab === 'plans' && <div className="flex h-full min-h-0 flex-col gap-4">
           <ArtifactSourceFolderField scope={selected} value={settings.source_folder || ''} onChange={applyArtifactSourceFolder}/>
-          {!loadingPlans && (linkError ? <div role="alert" className="rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {!loadingPlans && linkError && <div role="alert" className="rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             {settings.source_filename ? `${settings.source_filename} · ` : ''}{linkError} 연결 위치의 파일을 확인한 뒤 새로고침하세요.
-          </div> : locked && <div className="rounded border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">{settings.source_filename || '선택한 일지 엑셀'}에서 불러온 차시 계획입니다. 파일 연결을 해제하기 전에는 수정하거나 행을 추가할 수 없습니다.</div>)}
+          </div>}
           {!locked && <AiGenerateBox label="차시 계획 자동 생성" placeholder="차시 계획 생성을 위한 지시사항을 입력하세요." value={planInstruction} onChange={setPlanInstruction} onGenerate={generatePlans} generating={generating === 'plans'} />}
           {!loadingPlans && missing.length > 0 && <div className="rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">산출물 원본 파일을 찾지 못했습니다: {missing.join(', ')}</div>}
           <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-gray-200 ${linkError ? 'bg-gray-100' : 'bg-white'}`}>
@@ -480,14 +493,14 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
         {activeLessonTab === 'records' && <CriteriaEditorSplit
           left={<CriteriaEditorPromptView prompt={{ label: '기록 기준 항목 생성', placeholder: '필요한 기록 방식과 강조할 내용을 입력하세요.', messages: recordChat, draft: recordDraft, onDraftChange: setRecordDraft, onSend: () => void sendChat('records'), onGenerate: () => void generateCriteria('records'), onClearChat: () => setChat('records', []), generating: generating === 'records', chatting: chatting === 'records' }} />}
           right={<div className="h-full min-h-0 space-y-4 overflow-auto pb-4 pr-1 scrollbar-stable">
-            <PromptCard label="공통" value={settings.common_prompt} onChange={value => setSetting('common_prompt', value)} placeholder="모든 활동 기록에 공통으로 적용할 기준" />
+            <PromptCard label="공통" common value={settings.common_prompt} onChange={value => setSetting('common_prompt', value)} placeholder="모든 활동 기록에 공통으로 적용할 기준" />
             <div className="space-y-2"><h3 className="text-sm font-semibold text-gray-800">카테고리별 기록 기준</h3>{categoryFields.map(([label, field]) => <PromptCard key={field} label={label} value={settings[field]} onChange={value => setSetting(field, value)} placeholder={`${label} 활동의 기록 기준`} />)}</div>
           </div>}
         />}
 
         {activeLessonTab === 'comprehensive' && <CriteriaEditorSplit
           left={<CriteriaEditorPromptView prompt={{ label: '종합 기준 생성', placeholder: '학기 종합에서 강조할 관점과 작성 방식을 입력하세요.', generateLabel: '종합 기준 생성', messages: comprehensiveChat, draft: comprehensiveDraft, onDraftChange: setComprehensiveDraft, onSend: () => void sendChat('comprehensive'), onGenerate: () => void generateCriteria('comprehensive'), onClearChat: () => setChat('comprehensive', []), generating: generating === 'comprehensive', chatting: chatting === 'comprehensive' }} />}
-          right={<div className="h-full min-h-0"><PromptCard fillHeight label="공통" value={settings.comprehensive_prompt} onChange={value => setSetting('comprehensive_prompt', value)} placeholder="학기 전체 활동을 종합할 때 적용할 공통 기준" /></div>}
+          right={<div className="h-full min-h-0"><PromptCard fillHeight common label="공통" value={settings.comprehensive_prompt} onChange={value => setSetting('comprehensive_prompt', value)} placeholder="학기 전체 활동을 종합할 때 적용할 공통 기준" /></div>}
         />}
       </div>
     )}

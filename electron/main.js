@@ -511,6 +511,7 @@ function launcherHtml() {
 
 async function showLauncher() {
   stopServer();
+  mainWindow.setMinimumSize(0, mainWindow.getMinimumSize()[1]);
   await mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(launcherHtml())}`);
 }
 
@@ -578,6 +579,23 @@ async function createWindow() {
   ipcMain.removeHandler('save-file');
   ipcMain.removeHandler('open-files');
   ipcMain.removeHandler('open-directory');
+  ipcMain.removeAllListeners('workspace-minimum-width');
+  ipcMain.on('workspace-minimum-width', (event, width) => {
+    if (!mainWindow || activeMode !== 'assessment' || event.sender !== mainWindow.webContents ||
+        !event.senderFrame || event.senderFrame !== event.sender.mainFrame ||
+        !event.senderFrame.url.startsWith(`http://${ASSESSMENT_HOST}:${assessmentPort}/`) ||
+        !Number.isSafeInteger(width) || width <= 0) return;
+    const bounds = mainWindow.getBounds();
+    const frameWidth = Math.max(0, bounds.width - mainWindow.getContentBounds().width);
+    const displayWidth = screen.getDisplayMatching(bounds).workArea.width;
+    const minimum = Math.min(width + frameWidth, displayWidth);
+    const [existingWidth, minimumHeight] = mainWindow.getMinimumSize();
+    if (minimum === existingWidth) return;
+    mainWindow.setMinimumSize(minimum, minimumHeight);
+    if (bounds.width < minimum && !mainWindow.isMaximized() && !mainWindow.isFullScreen()) {
+      mainWindow.setSize(minimum, bounds.height);
+    }
+  });
   ipcMain.handle('display-sleep-prevention', (event, enabled) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return false;
     if (enabled && !activeMode) return false;

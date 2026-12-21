@@ -10,7 +10,7 @@ export function ArtifactPreviewToolbar({ artifact, controls }: ArtifactPreviewTo
   return (
     <ToolbarOverflow
       className="border-b border-gray-200 px-4 py-3"
-      actionsStart={0}
+      alignEnd
       controls={controls}
       heading={(
         <div className="min-w-0 flex-1">

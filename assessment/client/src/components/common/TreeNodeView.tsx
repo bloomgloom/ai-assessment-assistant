@@ -12,8 +12,10 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
+import { Tooltip } from './Tooltip';
 
 export type TreeNodeKind = 'year' | 'semester' | 'grade' | 'subject' | 'domain' | 'room' | 'class';
+export type TreeNodeAppearance = 'menu' | 'compact';
 
 export interface TreeNodeLike<TNode> {
   key?: string;
@@ -50,6 +52,9 @@ interface TreeNodeViewProps<TNode extends TreeNodeLike<TNode>> {
   onToggleOpen?: (key: string) => void;
   icon?: (node: TNode) => ReactNode;
   rowClassName?: (node: TNode, selected: boolean) => string;
+  visibilityCheck?: (node: TNode) => ReactNode;
+  isVisible?: (node: TNode) => boolean;
+  appearance?: TreeNodeAppearance;
 }
 
 function defaultKind<TNode extends TreeNodeLike<TNode>>(node: TNode): TreeNodeKind {
@@ -65,7 +70,9 @@ function iconClass(kind: TreeNodeKind, node: TreeNodeLike<unknown>) {
   return 'text-blue-400';
 }
 
-function IconForKind({ kind, node, size = 13 }: { kind: TreeNodeKind; node: TreeNodeLike<unknown>; size?: number }) {
+function IconForKind({ kind, node, size = 13, monochrome }: {
+  kind: TreeNodeKind; node: TreeNodeLike<unknown>; size?: number; monochrome?: boolean;
+}) {
   const Icon: LucideIcon =
     kind === 'domain'
       ? node.isCustom ? BookOpen : ClipboardCheck
@@ -74,7 +81,26 @@ function IconForKind({ kind, node, size = 13 }: { kind: TreeNodeKind; node: Tree
         : kind === 'class'
           ? Users
           : Folder;
-  return <Icon size={size} className={`shrink-0 ${iconClass(kind, node)}`} />;
+  return <Icon size={size} aria-hidden="true" className={`shrink-0 ${monochrome ? 'text-current' : iconClass(kind, node)}`} />;
+}
+
+function compactLabel(kind: TreeNodeKind, node: TreeNodeLike<unknown>) {
+  const name = node.label.trim();
+  if (kind === 'domain' || kind === 'subject') return Array.from(name)[0];
+  const number = (node.room ?? name).match(/\d+/g)?.at(-1);
+  if (kind === 'semester' && number === '1') return '전';
+  if (kind === 'semester' && number === '2') return '후';
+  return number?.slice(kind === 'year' ? -2 : -1) ?? Array.from(name)[0];
+}
+
+function compactColor(kind: TreeNodeKind, label: string | undefined, selected: boolean) {
+  if (selected) return 'border-blue-500 bg-blue-600 text-white hover:bg-blue-700';
+  if (kind === 'year') return 'border-transparent bg-slate-600 text-white hover:bg-slate-500';
+  if (kind === 'semester' && label === '전') return 'border-transparent bg-sky-200 text-sky-800 hover:bg-sky-300';
+  if (kind === 'semester' && label === '후') return 'border-transparent bg-amber-200 text-amber-800 hover:bg-amber-300';
+  if (kind === 'grade') return 'border-transparent bg-gray-900 text-white hover:bg-gray-700';
+  if (kind === 'subject') return 'border-transparent bg-gray-500 text-white hover:bg-gray-600';
+  return 'border-gray-200 bg-white text-gray-700 hover:bg-blue-50';
 }
 
 export function TreeIconButton({
@@ -101,17 +127,19 @@ export function TreeIconButton({
       visible === 'always' ? '' :
         'opacity-0 group-hover:opacity-100';
   return (
-    <button
-      className={`${visibility} p-0.5 rounded transition-all ${color}`}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-      title={title}
-      type="button"
-    >
-      {children}
-    </button>
+    <Tooltip content={visible === 'hidden' ? undefined : title} placement="below">
+      <button
+        className={`${visibility} p-0.5 rounded transition-all ${color}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClick();
+        }}
+        aria-label={title}
+        type="button"
+      >
+        {children}
+      </button>
+    </Tooltip>
   );
 }
 
@@ -137,9 +165,12 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
   onToggleOpen,
   icon,
   rowClassName,
+  visibilityCheck,
+  isVisible,
+  appearance,
 }: TreeNodeViewProps<TNode>) {
   const kind = getKind(node);
-  const children = node.children || [];
+  const children = (isVisible ? node.children?.filter(isVisible) : node.children) ?? [];
   const hasChildren = children.length > 0;
   const openKey = getOpenKey(node);
   const [localOpen, setLocalOpen] = useState(true);
@@ -149,14 +180,17 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
   const editErrorId = useId();
   const isSelected = selected?.(node) ?? false;
   const isClickable = clickable?.(node) ?? false;
-  const paddingLeft = `${8 + depth * 14}px`;
-  const rowClass = rowClassName?.(node, isSelected) ??
+  const compact = appearance === 'compact';
+  const paddingLeft = compact ? undefined : appearance ? `${4 + depth * 7}px` : `${8 + depth * 14}px`;
+  const rowClass = rowClassName?.(node, isSelected) ?? (appearance
+    ? `group flex items-center rounded-md transition-colors ${compact ? 'relative flex-wrap justify-center gap-y-0.5 py-0.5 text-xs' : 'gap-1 py-1 pr-1 text-sm'} ${isSelected ? 'bg-[#dcd8d9] font-medium text-gray-950' : 'text-gray-700 hover:bg-black/5'}`
+    :
     `group flex items-center gap-1 py-1.5 pr-5 rounded text-sm transition-colors ${isSelected
       ? 'bg-blue-100 text-blue-700 font-medium'
       : isClickable
         ? 'cursor-pointer hover:bg-gray-100 text-gray-700'
         : 'hover:bg-gray-50 text-gray-600 font-medium'
-    }`;
+    }`);
 
   const toggleOpen = () => {
     if (!hasChildren) return;
@@ -164,9 +198,12 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
     else setLocalOpen((current) => !current);
   };
 
+  const compactToggle = compact && hasChildren && !isClickable && !isEditing;
+  const badgeText = compact ? compactLabel(kind, node) : undefined;
+  const badgeClass = compact ? `flex h-7 w-7 items-center justify-center rounded-md border text-xs font-semibold ${compactColor(kind, badgeText, isSelected)}` : undefined;
   const label = isEditing ? (
     <input
-      className="input h-6 flex-1 px-1.5 py-0 text-xs"
+      className="input h-6 min-w-0 flex-1 px-1.5 py-0 text-xs"
       value={editing.value}
       aria-invalid={editError ? true : undefined}
       aria-describedby={editError ? editErrorId : undefined}
@@ -185,9 +222,21 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
       }}
       onBlur={editError ? undefined : onEditCommit}
     />
-  ) : (
-    <span className="flex-1 truncate">{node.label}</span>
-  );
+  ) : compact ? (
+    <Tooltip content={node.label}>
+      {isClickable || compactToggle ? (
+        <button type="button" className={badgeClass}
+          aria-label={node.label} aria-expanded={compactToggle ? open : undefined}
+          aria-current={isSelected ? 'true' : undefined}
+          onClick={compactToggle ? toggleOpen : undefined}>
+          {badgeText}
+        </button>
+      ) : <span className={badgeClass}>{badgeText}</span>}
+    </Tooltip>
+  ) : appearance && isClickable ? (
+    <button type="button" className="min-w-0 flex-1 truncate text-left" title={node.label}
+      aria-current={isSelected ? 'true' : undefined}>{node.label}</button>
+  ) : <span className="min-w-0 flex-1 truncate" title={appearance ? node.label : undefined}>{node.label}</span>;
 
   return (
     <div>
@@ -198,24 +247,26 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
           if (!isEditing && isClickable) onSelect?.(node);
         }}
       >
-        {hasChildren ? (
+        {visibilityCheck?.(node)}
+        {hasChildren && !compactToggle && (
           <button
             type="button"
             onClick={(event) => {
               event.stopPropagation();
               toggleOpen();
             }}
-            className="p-0.5 hover:bg-gray-200 rounded text-gray-500"
+            className={`shrink-0 rounded text-gray-500 hover:bg-gray-200 ${compact ? 'absolute left-0 top-1/2 -translate-y-1/2 py-1' : 'p-0.5'}`}
             title={open ? '접기' : '펼치기'}
+            aria-label={appearance ? `${node.label} ${open ? '접기' : '펼치기'}` : undefined}
+            aria-expanded={open}
           >
-            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            {open ? <ChevronDown size={compact ? 10 : 13} /> : <ChevronRight size={compact ? 10 : 13} />}
           </button>
-        ) : (
-          <span className="w-[17px] shrink-0" />
         )}
-        {icon ? icon(node) : <IconForKind kind={kind} node={node} size={kind === 'room' || kind === 'class' ? 14 : 13} />}
+        {!hasChildren && !compact && <span className="w-[17px] shrink-0" />}
+        {!compact && (icon ? icon(node) : <IconForKind kind={kind} node={node} monochrome={Boolean(appearance)} size={kind === 'room' || kind === 'class' ? 14 : 13} />)}
         {label}
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className={`flex items-center gap-0.5 shrink-0 empty:hidden ${compact ? 'basis-full flex-wrap justify-center' : ''}`}>
           {actions?.(node)}
           {canAdd?.(node) && onAdd && (
             <TreeIconButton title="하위 항목 추가" onClick={() => onAdd(node)} variant="blue">
@@ -258,6 +309,9 @@ export function TreeNodeView<TNode extends TreeNodeLike<TNode>>({
           onToggleOpen={onToggleOpen}
           icon={icon}
           rowClassName={rowClassName}
+          visibilityCheck={visibilityCheck}
+          isVisible={isVisible}
+          appearance={appearance}
         />
       ))}
     </div>

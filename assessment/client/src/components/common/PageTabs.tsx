@@ -22,10 +22,10 @@ export interface PageTabsConfig<T extends string = string> {
 }
 
 export function PageTabs<T extends string>({ value, tabs, onChange }: PageTabsConfig<T>) {
-  const controls = tabs.map(tab => {
+  const items = tabs.map(tab => {
     const active = value === tab.value;
     const color = tab.color || 'blue';
-    return (
+    const control = (
       <button
         key={tab.value}
         type="button"
@@ -37,6 +37,17 @@ export function PageTabs<T extends string>({ value, tabs, onChange }: PageTabsCo
         {tab.label}
       </button>
     );
+    return {
+      key: tab.value,
+      control,
+      measure: control,
+      menu: <button type="button" role="menuitemradio" aria-checked={active} data-dismiss-toolbar-menu
+        className="toolbar-menu-item" onClick={() => onChange(tab.value)}>
+        <span className="flex w-5 shrink-0 justify-center">{tab.icon}</span>
+        <span>{tab.label}</span>
+        {active && <span aria-hidden="true" className="ml-auto pl-2 text-xs">✓</span>}
+      </button>,
+    };
   });
-  return <ToolbarOverflow className="border-b border-gray-200 bg-white px-4" controls={controls} />;
+  return <ToolbarOverflow className="border-b border-gray-200 bg-white px-4" items={items} />;
 }

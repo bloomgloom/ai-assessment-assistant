@@ -1082,7 +1082,7 @@ router.get('/subject-config/export', async (req: Request, res: Response) => {
   const aiPrompts = await queryAll<{ prompt_key: string; prompt: string }>(
     `SELECT prompt_key, prompt FROM domain_ai_prompts
      WHERE year=? AND semester=? AND grade=? AND subject=?
-       AND domain_name='__SUBJECT_COMPREHENSIVE__' AND prompt_key='subject_domains'
+       AND domain_name='__SUBJECT_COMPREHENSIVE__' AND prompt_key IN ('subject_domains','chat:ratio')
      ORDER BY prompt_key`,
     [year, semester, grade, subject]
   );
@@ -1181,7 +1181,7 @@ router.post('/subject-config/upload', tempUpload.single('file'), async (req: Req
         if (rowNum === 1) return;
         const promptKey = cellText(row.getCell(promptHeaders.prompt_key).value);
         const prompt = cellText(row.getCell(promptHeaders.prompt).value);
-        if (promptKey === 'subject_domains') aiPromptRows.push({ prompt_key: promptKey, prompt });
+        if (promptKey === 'subject_domains' || promptKey === 'chat:ratio') aiPromptRows.push({ prompt_key: promptKey, prompt });
       });
     }
 
@@ -1239,15 +1239,15 @@ router.post('/subject-config/upload', tempUpload.single('file'), async (req: Req
       await execute(
         `DELETE FROM domain_ai_prompts
          WHERE year=? AND semester=? AND grade=? AND subject=?
-           AND domain_name='__SUBJECT_COMPREHENSIVE__' AND prompt_key='subject_domains'`,
+           AND domain_name='__SUBJECT_COMPREHENSIVE__' AND prompt_key IN ('subject_domains','chat:ratio')`,
         [year, semester, grade, subject]
       );
       for (const row of aiPromptRows) {
         await execute(
           `INSERT OR REPLACE INTO domain_ai_prompts(
              year, semester, grade, subject, domain_name, prompt_key, prompt, updated_at
-           ) VALUES(?,?,?,?,?,'subject_domains',?,datetime('now'))`,
-          [year, semester, grade, subject, '__SUBJECT_COMPREHENSIVE__', row.prompt]
+           ) VALUES(?,?,?,?,?,?,?,datetime('now'))`,
+          [year, semester, grade, subject, '__SUBJECT_COMPREHENSIVE__', row.prompt_key, row.prompt]
         );
       }
     });
