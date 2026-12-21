@@ -643,6 +643,7 @@ function structuredRecordCriteria(commentsCriteria: CommentsCriterion[]) {
 function appendRecordCriteriaBlocks(parts: string[], commentsCriteria: CommentsCriterion[]) {
   appendStandardReferenceBlock(parts, commentsCriteria);
   const { commonCriterion, regularCriteria, hasRecordCriterion } = structuredRecordCriteria(commentsCriteria);
+  parts.push('[기록 기준]');
   if (commonCriterion?.prompt) parts.push(`[기록 공통 기준]\n${commonCriterion.prompt}\n---`);
   for (const item of regularCriteria) {
     if (item.prompt) parts.push(`[기록 항목: ${item.title || item.type}, 응답 키: ${recordKey(item)}]\n${item.prompt}\n---`);
@@ -772,9 +773,9 @@ async function prepareGenerationForStudent(params: {
 
   const taskInstruction = criteriaSet.mode === '세특'
     ? domain === '__SUBJECT_COMPREHENSIVE__'
-      ? '위 세특 기준의 작성 순서에 따라 이 학생의 과목별 세부능력 및 특기사항을 작성해주세요.'
-      : '위 기준과 학생 산출물을 분석하여 각 항목에 대응하는 활동 기록을 작성해주세요.'
-    : '채점 기준에 따라 학생 산출물을 분석하고, 각 항목의 판단 근거(reason)를 먼저 작성한 뒤 그 근거에 따른 최종 점수(score)를 마지막에 결정해주세요.';
+      ? '[세특 기준]에 따라 학생의 과목별 세부능력 및 특기사항을 작성해주세요.'
+      : '[기록 기준]에 따라 각 항목에 대응하는 활동 기록을 작성해주세요.'
+    : '[채점 기준]에 따라 각 항목의 판단 근거(reason)를 먼저 작성한 뒤 그 근거에 따른 최종 점수(score)를 마지막에 결정해주세요.';
   appendTaskInstruction(parts, taskInstruction);
 
   return { studentId: student.id, prompt: parts.join('\n\n'), cachePrefix, attachments, evalCriteria, commentsCriteria };
@@ -824,7 +825,7 @@ async function prepareCombinedGenerationForStudent(params: {
 
   appendTaskInstruction(
     parts,
-    '위 기준과 학생 산출물을 분석하여 각 채점 항목의 판단 근거(reason)를 먼저 작성한 뒤 그 근거에 따른 최종 점수(score)를 결정하고, 그 채점 결과를 바탕으로 각 항목의 활동 기록을 작성해주세요.',
+    '[채점 기준]과 [기록 기준]에 따라 각 채점 항목의 판단 근거(reason)를 먼저 작성한 뒤 그 근거에 따른 최종 점수(score)를 결정하고, 그 채점 결과를 바탕으로 각 항목의 활동 기록을 작성해주세요.',
   );
   return { studentId: student.id, prompt: parts.join('\n\n'), cachePrefix, attachments, evalCriteria, commentsCriteria };
 }
