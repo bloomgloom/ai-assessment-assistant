@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, screen, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, powerSaveBlocker, screen, session, shell } = require('electron');
 const { fork } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -560,7 +560,7 @@ function setApplicationMenu() {
   ]));
 }
 
-async function createWindow() {
+function registerAppHandlers() {
   const isTrustedAssessmentPreviewSender = (sender) => {
     if (!mainWindow || !sender) return false;
     if (sender === mainWindow.webContents) return true;
@@ -575,11 +575,6 @@ async function createWindow() {
     }
   };
 
-  ipcMain.removeHandler('display-sleep-prevention');
-  ipcMain.removeHandler('save-file');
-  ipcMain.removeHandler('open-files');
-  ipcMain.removeHandler('open-directory');
-  ipcMain.removeAllListeners('workspace-minimum-width');
   ipcMain.on('workspace-minimum-width', (event, width) => {
     if (!mainWindow || activeMode !== 'assessment' || event.sender !== mainWindow.webContents ||
         !event.senderFrame || event.senderFrame !== event.sender.mainFrame ||
@@ -653,6 +648,22 @@ async function createWindow() {
     return { canceled: false, path: filePaths[0] };
   });
 
+  session.defaultSession.on('will-download', async (event, item) => {
+    item.pause();
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: fileDialogDefaultPath(item.getFilename()),
+    });
+    if (canceled || !filePath) {
+      item.cancel();
+      return;
+    }
+    item.setSavePath(filePath);
+    rememberFileDialogPath(filePath);
+    item.resume();
+  });
+}
+
+async function createWindow() {
   const windowState = loadWindowState();
   mainWindow = new BrowserWindow({
     ...windowState.bounds,
@@ -742,20 +753,6 @@ async function createWindow() {
     }
   });
 
-  mainWindow.webContents.session.on('will-download', async (event, item) => {
-    item.pause();
-    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-      defaultPath: fileDialogDefaultPath(item.getFilename()),
-    });
-    if (canceled || !filePath) {
-      item.cancel();
-      return;
-    }
-    item.setSavePath(filePath);
-    rememberFileDialogPath(filePath);
-    item.resume();
-  });
-
   if (process.env.APP_MODE === 'assignment') {
     await startMode('assignment');
   } else if (process.env.APP_MODE === 'assessment') {
@@ -777,6 +774,7 @@ if (!hasSingleInstanceLock) {
   });
   app.whenReady().then(() => {
     setApplicationMenu();
+    registerAppHandlers();
     return createWindow();
   });
 }
