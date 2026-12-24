@@ -1,3 +1,4 @@
+import type { ActivityChange, ActivitySaveResult } from '../services/activityChanges';
 import { Router, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -232,14 +233,118 @@ router.patch('/summaries/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
+const SAVE_SUMMARY = `INSERT INTO activity_summaries(student_id,activity_date_id,summary,manually_edited,updated_at)
+     VALUES(?,?,?,?,datetime('now')) ON CONFLICT(student_id,activity_date_id) DO UPDATE SET
+       summary=excluded.summary,manually_edited=excluded.manually_edited,updated_at=datetime('now')`;
+const SAVE_SEMESTER = `INSERT INTO activity_semester_summaries(student_id,summary,updated_at) VALUES(?,?,datetime('now'))
+     ON CONFLICT(student_id) DO UPDATE SET summary=excluded.summary,updated_at=datetime('now')`;
+const SAVE_OBSERVATION = `INSERT INTO activity_observations(student_id,activity_date_id,is_absent,note,updated_at)
+     VALUES(?,?,?,?,datetime('now')) ON CONFLICT(student_id,activity_date_id) DO UPDATE SET
+       is_absent=excluded.is_absent,note=excluded.note,updated_at=datetime('now')`;
+
+router.put('/:classId/changes', async (req, res) => {
+  try {
+    const cls = await classById(req.params.classId);
+    if (!cls) return res.status(404).json({ error: '수업을 찾을 수 없습니다.' });
+    const changes: ActivityChange[] = req.body.changes;
+    if (!Array.isArray(changes)) throw new Error('저장할 항목을 확인하세요.');
+    const dates = changes.filter(change => change.kind === 'date');
+    if (dates.length || changes.some(change => change.kind === 'observation')) await assertAppMode(cls);
+    const plans = dates.length ? await readPlanRows(cls) : [];
+    const result: ActivitySaveResult = { dates: [], summarizedAt: new Date().toISOString().slice(0, 19).replace('T', ' ') };
+    const tx = await getClient().transaction('write');
+    try {
+      const ids = new Map<number, number>();
+      const moved = new Set<number>();
+      // Free the former dates first so two lessons can exchange dates in one save.
+      for (const change of dates) {
+        const { dateId, date } = change;
+        if (!Number.isSafeInteger(dateId) || !dateId || ids.has(dateId) || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+          || typeof change.journal !== 'string') throw new Error('수업 날짜를 확인하세요.');
+        ids.set(dateId, dateId);
+        if (dateId < 0) continue;
+        const previous = await tx.execute({
+          sql: "SELECT activity_date FROM activity_dates WHERE class_id=? AND id=? AND source_mode!='excel_deleted'",
+          args: [cls.id, dateId],
+        });
+        if (!previous.rows.length) throw new Error('수업 날짜를 찾을 수 없습니다.');
+        if (previous.rows[0].activity_date !== date) {
+          moved.add(dateId);
+          await tx.execute({ sql: 'UPDATE activity_dates SET activity_date=? WHERE id=?', args: [`moving-${dateId}`, dateId] });
+        }
+      }
+      for (const { dateId, date, lessonNo, journal } of dates) {
+        const lesson = lessonValue(lessonNo);
+        if (!lesson) throw new Error('차시를 확인하세요. 예: 1, 2');
+        const progress = activityProgressForLesson(plans, lesson);
+        const args = [date, lesson, progress, journal, cls.id];
+        const saved = dateId < 0
+          ? await tx.execute({ sql: "INSERT INTO activity_dates(activity_date,lesson_no,progress,journal,class_id,source_mode) VALUES(?,?,?,?,?,'app')", args })
+          : await tx.execute({ sql: "UPDATE activity_dates SET activity_date=?,lesson_no=?,progress=?,journal=?,updated_at=datetime('now') WHERE class_id=? AND id=?", args: [...args, dateId] });
+        const id = dateId < 0 ? Number(saved.lastInsertRowid) : dateId;
+        ids.set(dateId, id);
+        const item: ActivitySaveResult['dates'][number] = { clientId: dateId, id, lesson_no: lesson, progress };
+        // Reflections are linked by calendar date, unlike summaries and observations.
+        if (dateId < 0 || moved.has(dateId)) {
+          const rows = await tx.execute({
+            sql: `SELECT r.student_id,r.topic,r.plus_text,r.minus_text,r.interesting_text FROM activity_reflections r
+                  JOIN class_students cs ON cs.id=r.student_id WHERE cs.class_id=? AND r.activity_date=?`,
+            args: [cls.id, date],
+          });
+          item.reflections = rows.rows.map(row => ({
+            student_id: Number(row.student_id), topic: String(row.topic), plus_text: String(row.plus_text),
+            minus_text: String(row.minus_text), interesting_text: String(row.interesting_text),
+          }));
+        }
+        result.dates.push(item);
+      }
+
+      const students = new Set<number>();
+      for (const change of changes) {
+        if (change.kind === 'date') continue;
+        const { studentId } = change;
+        if (!students.has(studentId)) {
+          const student = await tx.execute({ sql: 'SELECT id FROM class_students WHERE id=? AND class_id=?', args: [studentId, cls.id] });
+          if (!student.rows.length) throw new Error('학생을 찾을 수 없습니다.');
+          students.add(studentId);
+        }
+        if (change.kind === 'semester' || change.kind === 'summary') {
+          if (typeof change.summary !== 'string') throw new Error('요약 내용을 확인하세요.');
+        }
+        if (change.kind === 'semester') {
+          await tx.execute({ sql: SAVE_SEMESTER, args: [studentId, change.summary] });
+          continue;
+        }
+        const dateId = ids.get(change.dateId) ?? change.dateId;
+        if (!ids.has(change.dateId)) {
+          const date = await tx.execute({ sql: "SELECT id FROM activity_dates WHERE id=? AND class_id=? AND source_mode!='excel_deleted'", args: [dateId, cls.id] });
+          if (!date.rows.length) throw new Error('날짜 칸을 찾을 수 없습니다.');
+          ids.set(dateId, dateId);
+        }
+        if (change.kind === 'summary' && typeof change.generated === 'boolean') {
+          await tx.execute({ sql: SAVE_SUMMARY, args: [studentId, dateId, change.summary, change.generated ? 0 : 1] });
+          if (change.generated) await tx.execute({
+            sql: 'UPDATE activity_files SET summarized_at=? WHERE student_id=? AND activity_date_id=?',
+            args: [result.summarizedAt, studentId, dateId],
+          });
+        } else if (change.kind === 'observation' && typeof change.isAbsent === 'boolean' && typeof change.note === 'string') {
+          await tx.execute({ sql: SAVE_OBSERVATION, args: [studentId, dateId, change.isAbsent ? 1 : 0, change.note] });
+        } else throw new Error('활동 기록 변경 내용을 확인하세요.');
+      }
+      await tx.commit();
+    } finally {
+      tx.close();
+    }
+    res.json(result);
+  } catch (error) { res.status(400).json({ error: error instanceof Error ? error.message : String(error) }); }
+});
+
 router.put('/:classId/summaries', async (req, res) => {
   const dateRow = await queryOne<{ id: number }>('SELECT id FROM activity_dates WHERE class_id=? AND activity_date=?', [req.params.classId, String(req.body.date || '')]);
   if (!dateRow) return res.status(404).json({ error: '날짜 칸을 찾을 수 없습니다.' });
   const generated = !!req.body.generated;
   await execute(
-    `INSERT INTO activity_summaries(student_id,activity_date_id,summary,manually_edited,updated_at)
-     VALUES(?,?,?,?,datetime('now')) ON CONFLICT(student_id,activity_date_id) DO UPDATE SET
-       summary=excluded.summary,manually_edited=excluded.manually_edited,updated_at=datetime('now')`,
+    SAVE_SUMMARY,
     [Number(req.body.studentId), dateRow.id, String(req.body.summary || ''), generated ? 0 : 1]
   );
   if (generated) await execute(
@@ -253,8 +358,7 @@ router.put('/:classId/semester-summaries', async (req, res) => {
   const student = await queryOne<{ id: number }>('SELECT id FROM class_students WHERE id=? AND class_id=?', [Number(req.body.studentId), req.params.classId]);
   if (!student) return res.status(404).json({ error: '학생을 찾을 수 없습니다.' });
   await execute(
-    `INSERT INTO activity_semester_summaries(student_id,summary,updated_at) VALUES(?,?,datetime('now'))
-     ON CONFLICT(student_id) DO UPDATE SET summary=excluded.summary,updated_at=datetime('now')`,
+    SAVE_SEMESTER,
     [student.id, String(req.body.summary || '')]
   );
   res.json({ ok: true });
@@ -267,9 +371,7 @@ router.put('/:classId/observations', async (req, res) => {
   const dateRow = await queryOne<{ id: number }>('SELECT id FROM activity_dates WHERE class_id=? AND activity_date=?', [cls.id, String(req.body.date || '')]);
   if (!dateRow) return res.status(404).json({ error: '날짜 칸을 찾을 수 없습니다.' });
   await execute(
-    `INSERT INTO activity_observations(student_id,activity_date_id,is_absent,note,updated_at)
-     VALUES(?,?,?,?,datetime('now')) ON CONFLICT(student_id,activity_date_id) DO UPDATE SET
-       is_absent=excluded.is_absent,note=excluded.note,updated_at=datetime('now')`,
+    SAVE_OBSERVATION,
     [Number(req.body.studentId), dateRow.id, req.body.isAbsent ? 1 : 0, String(req.body.note || '')]
   );
   res.json({ ok: true });

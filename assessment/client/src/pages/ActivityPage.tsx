@@ -1,3 +1,4 @@
+import { trackChange, type ActivityChange } from '../../../server/src/services/activityChanges';
 import { activityProgressForLesson, lessonNumbers, nextActivityLessonNo, type ActivityLessons } from '../../../server/src/services/activityRules';
 import { hasMaterials, type PlanSources } from '../lib/lessonSources';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
@@ -56,6 +57,7 @@ export default function ActivityPage() {
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [classId, setClassId] = useState(0);
   const activeClassIdRef = useRef(0);
+  const [changes, setChanges] = useState(new Map<string, ActivityChange>());
   const [dates, setDates] = useState<ActivityDate[]>([]);
   const [savedDates, setSavedDates] = useState<ActivityDate[]>([]);
   const [selectedDate, setSelectedDate] = useState('all');
@@ -68,7 +70,7 @@ export default function ActivityPage() {
   const [loading, setLoading] = useState(false);
   const [loadedClassId, setLoadedClassId] = useState(0);
   const recordActions = useRecordActions();
-  const editingLocked = recordActions.activeAction === 'save' || recordActions.activeAction === 'restore';
+  const editingLocked = loading || recordActions.activeAction === 'save' || recordActions.activeAction === 'restore';
   const busy = loading || recordActions.activeAction !== null;
   const saving = recordActions.activeAction === 'save';
   const [settings, setSettings] = useState<any>(null);
@@ -77,7 +79,6 @@ export default function ActivityPage() {
   const [uploadingCell, setUploadingCell] = useState('');
   const [showBatchResults, setShowBatchResults] = useState(false);
   const [showFind, setShowFind] = useState(false);
-  const [generatedCells, setGeneratedCells] = useState<Set<string>>(new Set());
   const [llmErrors, setLlmErrors] = useState<Record<string, { error: string; result?: string }>>({});
   const [savedSemesterSummaries, setSavedSemesterSummaries] = useState<Record<number, string>>({});
   const backupInputRef = useRef<HTMLInputElement>(null);
@@ -171,7 +172,8 @@ export default function ActivityPage() {
     });
   }, []);
   useEffect(() => {
-    setDates([]); setSavedDates([]); setTables({}); setSavedTables({}); setRosterStudents([]); setSelectedDate(rememberedActivityDates.get(classId) ?? 'all'); setSettings(null); setPlanRows([]); setShowBatchResults(false); setGeneratedCells(new Set()); setLlmErrors({}); setSavedSemesterSummaries({});
+    setChanges(new Map());
+    setDates([]); setSavedDates([]); setTables({}); setSavedTables({}); setRosterStudents([]); setSelectedDate(rememberedActivityDates.get(classId) ?? 'all'); setSettings(null); setPlanRows([]); setShowBatchResults(false); setLlmErrors({}); setSavedSemesterSummaries({});
     const item = classes.find(row => row.id === classId);
     if (!classId || !item) return;
     setLoading(true);
@@ -199,16 +201,34 @@ export default function ActivityPage() {
     if (selectedClass && subjectKey(scopeOf(selectedClass)) === subjectKey(detail.scope)) void loadSettings(selectedClass);
   }), [selectedClass?.id]);
 
-  const editableDates = (value: ActivityDate[]) => value.map(date => ({ id: date.id, activity_date: date.activity_date, lesson_no: date.lesson_no, journal: date.journal }));
-  const editableTables = (value: Record<string, StudentRow[]>) => Object.fromEntries(Object.entries(value).map(([date, rows]) => [date, rows.map(row => ({ id: row.id, summary: row.summary, is_absent: row.is_absent, observation: row.observation }))]));
-  const currentSemesterSummaries = useMemo(() => {
-    const values: Record<number, string> = Object.fromEntries(rosterStudents.map(row => [row.id, row.semester_summary || '']));
-    Object.values(tables).flat().forEach(row => { values[row.id] = row.semester_summary || values[row.id] || ''; });
-    return values;
-  }, [rosterStudents, tables]);
-  const isDirty = useMemo(() => JSON.stringify(editableDates(dates)) !== JSON.stringify(editableDates(savedDates))
-    || JSON.stringify(editableTables(tables)) !== JSON.stringify(editableTables(savedTables))
-    || JSON.stringify(currentSemesterSummaries) !== JSON.stringify(savedSemesterSummaries), [dates, savedDates, tables, savedTables, currentSemesterSummaries, savedSemesterSummaries]);
+  const currentSemesterSummaries = useMemo(() => Object.fromEntries(
+    rosterStudents.map(row => [row.id, row.semester_summary || ''])
+  ), [rosterStudents]);
+  const isDirty = changes.size > 0;
+  const track = (change: ActivityChange, changed: boolean) =>
+    setChanges(current => trackChange(current, change, changed));
+  const trackDate = (row: ActivityDate) => {
+    const saved = savedDates.find(item => item.id === row.id);
+    track({ kind: 'date', dateId: row.id, date: row.activity_date, lessonNo: row.lesson_no, journal: row.journal },
+      !saved || row.activity_date !== saved.activity_date || String(row.lesson_no) !== String(saved.lesson_no) || row.journal !== saved.journal);
+  };
+  const editSummary = (studentId: number, dateId: number, summary: string, generated: boolean) => {
+    if (!tables[dateId]?.some(row => row.id === studentId)) return;
+    const saved = savedTables[dateId]?.find(row => row.id === studentId);
+    track({ kind: 'summary', studentId, dateId, summary, generated }, summary !== (saved?.summary ?? ''));
+    setTables(current => ({ ...current, [dateId]: current[dateId].map(row => row.id === studentId ? { ...row, summary } : row) }));
+  };
+  const editObservation = (dateId: number, row: StudentRow, isAbsent: boolean, note: string) => {
+    const saved = savedTables[dateId]?.find(item => item.id === row.id);
+    track({ kind: 'observation', dateId, studentId: row.id, isAbsent, note },
+      isAbsent !== !!saved?.is_absent || note !== (saved?.observation ?? ''));
+    setTables(current => ({ ...current, [dateId]: current[dateId].map(item =>
+      item.id === row.id ? { ...item, is_absent: Number(isAbsent), observation: note } : item) }));
+  };
+  const editSemester = (studentId: number, summary: string) => {
+    track({ kind: 'semester', studentId, summary }, summary !== (savedSemesterSummaries[studentId] ?? ''));
+    setRosterStudents(current => current.map(row => row.id === studentId ? { ...row, semester_summary: summary } : row));
+  };
   const canDiscardChanges = () => !isDirty || confirm('저장되지 않은 활동 기록 변경 사항이 있습니다. 이동하시겠습니까?');
   useEffect(() => {
     setHasUnsavedChanges(isDirty);
@@ -226,11 +246,7 @@ export default function ActivityPage() {
   }, [isDirty]);
 
   const visibleDates = filterColumnGroups(dates, selectedDate, date => date.activity_date);
-  const students = useMemo(() => {
-    const byId = new Map<number, StudentRow>(rosterStudents.map(student => [student.id, student]));
-    Object.values(tables).flat().forEach(student => byId.set(student.id, student));
-    return [...byId.values()].sort((a, b) => a.student_num - b.student_num);
-  }, [rosterStudents, tables]);
+  const students = useMemo(() => [...rosterStudents].sort((a, b) => a.student_num - b.student_num), [rosterStudents]);
   const tableViewKey = `activity:${classId}`;
   const [selectedStudentIds, setSelectedStudentIds] = useStudentSelection(tableViewKey, students);
   const tableScrollRef = useRememberedScroll<HTMLDivElement>(tableViewKey, !!selectedClass && loadedClassId === classId && !loading && students.length > 0);
@@ -273,6 +289,7 @@ export default function ActivityPage() {
   };
 
   useEffect(() => {
+    if (saving || loading) return;
     if (aiBatchUpdates.length < appliedUpdateCountRef.current) appliedUpdateCountRef.current = 0;
     const pending = aiBatchUpdates.slice(appliedUpdateCountRef.current)
       .filter(update => update.classId === classId && update.contentType === 'activity');
@@ -288,36 +305,13 @@ export default function ActivityPage() {
       if (update.error) {
         failed.add(key);
         errors[key] = { error: update.error, result: update.llmResult };
-        if (update.domain === '__ACTIVITY_SEMESTER__') {
-          setRosterStudents(current => current.map(row => row.id === update.studentId ? { ...row, semester_summary: '' } : row));
-          setTables(current => Object.fromEntries(Object.entries(current).map(([dateId, rows]) => [dateId, rows.map(row => row.id === update.studentId ? { ...row, semester_summary: '' } : row)])));
-        } else {
-          setTables(current => ({
-            ...current,
-            [update.domain]: (current[update.domain] || []).map(row => row.id === update.studentId ? { ...row, summary: '' } : row),
-          }));
-        }
-        continue;
-      }
-      if (!update.content) continue;
-      const content = update.content;
-      generated.add(key);
-      if (update.domain === '__ACTIVITY_SEMESTER__') {
-        setRosterStudents(current => current.map(row => row.id === update.studentId ? { ...row, semester_summary: content } : row));
-        setTables(current => Object.fromEntries(Object.entries(current).map(([dateId, rows]) => [dateId, rows.map(row => row.id === update.studentId ? { ...row, semester_summary: content } : row)])));
-      } else {
-        setTables(current => ({
-          ...current,
-          [update.domain]: (current[update.domain] || []).map(row => row.id === update.studentId ? { ...row, summary: content } : row),
-        }));
-      }
+      } else if (update.content) {
+        generated.add(key);
+      } else continue;
+      const summary = update.error ? '' : update.content!;
+      if (update.domain === '__ACTIVITY_SEMESTER__') editSemester(update.studentId, summary);
+      else editSummary(update.studentId, Number(update.domain), summary, !update.error);
     }
-    if (generated.size || failed.size) setGeneratedCells(current => {
-      const next = new Set(current);
-      failed.forEach(key => next.delete(key));
-      generated.forEach(key => next.add(key));
-      return next;
-    });
     if (generated.size || failed.size) setLlmErrors(current => {
       const next = { ...current };
       generated.forEach(key => delete next[key]);
@@ -325,7 +319,7 @@ export default function ActivityPage() {
       return next;
     });
     appliedUpdateCountRef.current = aiBatchUpdates.length;
-  }, [aiBatchUpdates, classId]);
+  }, [aiBatchUpdates, classId, saving, loading]);
   const allStudentsSelected = students.length > 0 && students.every(student => selectedStudentIds.has(student.id));
   const toggleAllStudents = () => setSelectedStudentIds(allStudentsSelected ? new Set() : new Set(students.map(student => student.id)));
   const toggleStudentSelection = (studentId: number) => setSelectedStudentIds(current => {
@@ -336,16 +330,13 @@ export default function ActivityPage() {
   const rowFor = (studentId: number, dateId: number) => tables[String(dateId)]?.find(row => row.id === studentId);
   const updateActivitySummary = (studentId: number, dateId: number, value: string) => {
     const key = `${studentId}:${dateId}`;
-    setGeneratedCells(current => { const next = new Set(current); next.delete(key); return next; });
     setLlmErrors(current => { const next = { ...current }; delete next[key]; return next; });
-    setTables(current => ({ ...current, [String(dateId)]: current[String(dateId)].map(row => row.id === studentId ? { ...row, summary: value } : row) }));
+    editSummary(studentId, dateId, value, false);
   };
   const updateSemesterSummary = (studentId: number, value: string) => {
     const key = `${studentId}:__ACTIVITY_SEMESTER__`;
-    setGeneratedCells(current => { const next = new Set(current); next.delete(key); return next; });
     setLlmErrors(current => { const next = { ...current }; delete next[key]; return next; });
-    setRosterStudents(current => current.map(row => row.id === studentId ? { ...row, semester_summary: value } : row));
-    setTables(current => Object.fromEntries(Object.entries(current).map(([dateId, rows]) => [dateId, rows.map(row => row.id === studentId ? { ...row, semester_summary: value } : row)])));
+    editSemester(studentId, value);
   };
   const planProgress = (lessons: ActivityLessons) => activityProgressForLesson(planRows, lessons);
   const insertDate = (index: number) => {
@@ -358,6 +349,7 @@ export default function ActivityPage() {
     while (dates.some(item => item.activity_date === date)) date = nextDateAfter(date);
     const lessonNo = previous ? nextActivityLessonNo(previous.lesson_no) : Math.max(1, (lessonNumbers(following?.lesson_no)[0] || 2) - 1);
     const draft: ActivityDate = { id: -Date.now(), activity_date: date, lesson_no: lessonNo, progress: planProgress(lessonNo), journal: '', source_mode: 'app', pending_file_count: 0 };
+    trackDate(draft);
     setDates(current => [...current.slice(0, index), draft, ...current.slice(index)]);
     setTables(current => ({ ...current, [String(draft.id)]: structuredClone(rosterStudents) }));
     setSelectedDate('all');
@@ -365,76 +357,71 @@ export default function ActivityPage() {
   const updateDate = (id: number, patch: Partial<ActivityDate>) => {
     const currentDate = dates.find(date => date.id === id);
     if (patch.activity_date && currentDate && selectedDate === currentDate.activity_date) setSelectedDate(patch.activity_date);
-    setDates(current => current.map(date => {
-      if (date.id !== id) return date;
-      const next = { ...date, ...patch };
-      if (patch.lesson_no != null) next.progress = planProgress(patch.lesson_no);
-      return next;
-    }));
+    if (!currentDate) return;
+    const next = { ...currentDate, ...patch };
+    if (patch.lesson_no != null) next.progress = planProgress(patch.lesson_no);
+    trackDate(next);
+    setDates(current => current.map(date => date.id === id ? next : date));
   };
   const saveAll = () => {
     if (!classId || loading || uploadingCell || activityGenerating) return;
     return recordActions.save({
       hasChanges: isDirty,
       validate: () => {
-        if (dates.some(date => !/^\d{4}-\d{2}-\d{2}$/.test(date.activity_date) || !lessonNumbers(date.lesson_no).length)) {
+        const editedDates = [...changes.values()].filter(change => change.kind === 'date');
+        if (!editedDates.length) return;
+        if (editedDates.some(date => !/^\d{4}-\d{2}-\d{2}$/.test(date.date) || !lessonNumbers(date.lessonNo).length)) {
           return '날짜와 차시를 확인해 주세요. 여러 차시는 쉼표로 구분하세요. 예: 1, 2';
         }
         if (new Set(dates.map(date => date.activity_date)).size !== dates.length) {
           return '같은 날짜의 수업을 두 번 만들 수 없습니다.';
         }
       },
-      persist: async () => {
-        const persistedDates = [...dates];
-        const persistedTables = { ...tables };
-        for (let index = 0; index < persistedDates.length; index += 1) {
-          const date = persistedDates[index];
-          if (date.id < 0) {
-            const { data } = await activityApi.addDate(classId, { date: date.activity_date, lessonNo: date.lesson_no, journal: date.journal });
-            const savedDate = { ...date, id: Number(data.id) };
-            persistedDates[index] = savedDate;
-            persistedTables[String(savedDate.id)] = persistedTables[String(date.id)] || [];
-            delete persistedTables[String(date.id)];
-            // Keep the assigned ID if a later write fails and Save is retried.
-            setDates(current => current.map(row => row.id === date.id ? savedDate : row));
-            setSavedDates(current => [...current, savedDate]);
-            setTables(current => {
-              const next: Record<string, StudentRow[]> = { ...current, [savedDate.id]: current[date.id] || [] };
-              delete next[date.id];
-              return next;
-            });
-          }
-          else {
-            const saved = savedDates.find(item => item.id === date.id);
-            if (saved && (saved.activity_date !== date.activity_date || saved.lesson_no !== date.lesson_no || saved.journal !== date.journal)) {
-              await activityApi.updateDate(classId, date.id, { date: date.activity_date, lessonNo: date.lesson_no, journal: date.journal });
-            }
-          }
+      persist: async () => (await activityApi.saveChanges(classId, [...changes.values()])).data,
+      onSaved: result => {
+        if (activeClassIdRef.current !== classId) return;
+        const nextTables = { ...tables };
+        const nextDates = [...dates];
+        const summarizedDates = new Set<number>();
+        for (const change of changes.values()) {
+          if (change.kind !== 'summary') continue;
+          if (change.generated) summarizedDates.add(change.dateId);
+          const rows = nextTables[change.dateId];
+          const index = rows.findIndex(row => row.id === change.studentId);
+          const row = rows[index];
+          if (rows === tables[change.dateId]) nextTables[change.dateId] = rows.slice();
+          nextTables[change.dateId][index] = {
+            ...row, saved_summary: change.summary, manually_edited: change.generated ? 0 : 1,
+            files: change.generated ? row.files.map(file => ({ ...file, summarized_at: result.summarizedAt })) : row.files,
+          };
         }
-        for (const date of persistedDates) {
-          const currentRows = persistedTables[String(date.id)] || [];
-          const baseline = new Map((savedTables[String(date.id)] || []).map(row => [row.id, row]));
-          for (const row of currentRows) {
-            const saved = baseline.get(row.id);
-            if (!saved || row.summary !== saved.summary) await activityApi.saveSummary(classId, {
-              studentId: row.id, date: date.activity_date, summary: row.summary || '',
-              generated: generatedCells.has(`${row.id}:${date.id}`),
-            });
-            if (!excelMode && (!saved || row.is_absent !== saved.is_absent || row.observation !== saved.observation)) {
-              await activityApi.saveObservation(classId, { studentId: row.id, date: date.activity_date, isAbsent: !!row.is_absent, note: row.observation || '' });
-            }
-          }
+        for (const dateId of summarizedDates) {
+          const index = nextDates.findIndex(date => date.id === dateId);
+          const pending = nextTables[dateId].reduce((count, row) => count + row.files.filter(file => !file.summarized_at).length, 0);
+          nextDates[index] = { ...nextDates[index], pending_file_count: pending };
         }
-        for (const [studentId, summary] of Object.entries(currentSemesterSummaries)) {
-          if (summary !== (savedSemesterSummaries[Number(studentId)] || '')) {
-            await activityApi.saveSemesterSummary(classId, { studentId: Number(studentId), summary });
-          }
+        for (const { clientId, id, lesson_no, progress, reflections } of result.dates) {
+          const index = nextDates.findIndex(date => date.id === clientId);
+          nextDates[index] = { ...nextDates[index], id, lesson_no, progress };
+          const rows = nextTables[clientId];
+          if (clientId !== id) delete nextTables[clientId];
+          const byStudent = new Map(reflections?.map(item => [item.student_id, item]));
+          nextTables[id] = !reflections ? rows : rows.map(row => {
+            const reflection = byStudent.get(row.id);
+            return { ...row, topic: reflection?.topic ?? '', plus_text: reflection?.plus_text ?? '',
+              minus_text: reflection?.minus_text ?? '', interesting_text: reflection?.interesting_text ?? '' };
+          });
         }
-      },
-      onSaved: async () => {
-        const rows = await loadDates();
-        await Promise.all([loadSettings(), loadTables(rows), loadRoster(classId)]);
-        setGeneratedCells(new Set());
+        if (result.dates.length || summarizedDates.size) {
+          if (result.dates.length) nextDates.sort((a, b) => a.activity_date.localeCompare(b.activity_date));
+          setDates(nextDates);
+          setSavedDates(nextDates);
+        }
+        // Future edits replace rows immutably, so unchanged rows can share the saved snapshot.
+        setTables(nextTables);
+        setSavedTables(nextTables);
+        setSavedSemesterSummaries(currentSemesterSummaries);
+        setChanges(new Map());
         setLlmErrors({});
       },
       failureMessage: detail => detail || '활동 기록을 저장하지 못했습니다.',
@@ -443,6 +430,7 @@ export default function ActivityPage() {
   const deleteDate = async (date: ActivityDate) => {
     if (editingLocked) return;
     if (date.id < 0) {
+      setChanges(current => new Map([...current].filter(([, change]) => !('dateId' in change) || change.dateId !== date.id)));
       setDates(current => current.filter(item => item.id !== date.id));
       setTables(current => {
         const next = { ...current };
@@ -512,10 +500,10 @@ export default function ActivityPage() {
       await activityApi.uploadFiles(classId, student.id, date.activity_date, files);
       const { data } = await activityApi.getTable(classId, date.activity_date);
       const refreshed = (data.students as StudentRow[]).find(item => item.id === student.id);
-      if (refreshed) {
+      if (refreshed && activeClassIdRef.current === classId) {
         const tableKey = String(date.id);
-        setTables(current => ({ ...current, [tableKey]: (current[tableKey] || []).map(item => item.id === student.id ? refreshed : item) }));
-        setSavedTables(current => ({ ...current, [tableKey]: (current[tableKey] || []).map(item => item.id === student.id ? refreshed : item) }));
+        setTables(current => ({ ...current, [tableKey]: (current[tableKey] || []).map(item => item.id === student.id ? { ...item, files: refreshed.files } : item) }));
+        setSavedTables(current => ({ ...current, [tableKey]: (current[tableKey] || []).map(item => item.id === student.id ? { ...item, files: refreshed.files } : item) }));
       }
     } catch (error: any) {
       alert(error?.response?.data?.error || '학생 산출물을 업로드하지 못했습니다.');
@@ -604,10 +592,10 @@ export default function ActivityPage() {
     return next;
   });
   const discardChanges = () => {
+    setChanges(new Map());
     setDates(savedDates);
     setTables(structuredClone(savedTables));
     setRosterStudents(current => current.map(row => ({ ...row, semester_summary: savedSemesterSummaries[row.id] || '' })));
-    setGeneratedCells(new Set());
     setLlmErrors({});
   };
   const selectClass = (nextClassId: number) => {
@@ -629,7 +617,7 @@ export default function ActivityPage() {
     try {
       await activityApi.deleteContent(classId, { studentIds: [...selectedStudentIds], dates: targetDates, views: selectedViews });
       const rows = await loadDates();
-      await loadTables(rows);
+      await Promise.all([loadTables(rows), loadRoster()]);
     } catch (error: any) { alert(error?.response?.data?.error || '선택한 내용을 삭제하지 못했습니다.'); }
     finally { setLoading(false); }
   };
@@ -714,9 +702,9 @@ export default function ActivityPage() {
       const tableKey = String(date.id);
       const savedRow = savedTables[tableKey]?.find(item => item.id === row.id);
       if (column.kind === 'files') content = <CompactArtifactCell files={row.files || []} pending={pendingFiles} uploading={uploadingCell === `${student.id}:${date.id}`} onPreview={file => openArtifactPreview({ id: file.id, filename: file.filename, source: 'activity' })} onUpload={editingLocked ? undefined : files => uploadStudentFiles(student, date, files)}/>;
-      if (column.kind === 'activity') content = <div className="records-table-fill-content group/llm-error relative"><StableTextarea className={`textarea w-full read-only:cursor-not-allowed read-only:bg-gray-100 read-only:text-gray-500 ${activityError ? 'border-rose-300 bg-rose-50' : row.summary !== savedRow?.summary ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} readOnly={activityCellLocked || editingLocked} tabIndex={activityCellLocked || editingLocked ? -1 : undefined} title={activityCellLocked ? 'AI 생성 진행 중이라 수정할 수 없습니다.' : undefined} value={row.summary || ''} onChange={event => updateActivitySummary(row.id, date.id, event.target.value)}/>{activityError && <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-80 -translate-x-1/2 rounded-md border border-rose-200 bg-rose-50 p-3 text-left text-xs text-rose-950 shadow-lg group-hover/llm-error:block group-focus-within/llm-error:block"><div className="mb-1 font-semibold text-rose-700">LLM 오류</div><div className="whitespace-pre-wrap">{activityError.error}</div>{activityError.result && <div className="mt-2 whitespace-pre-wrap border-t border-rose-200 pt-2 text-rose-800">{activityError.result}</div>}</div>}</div>;
-      if (column.kind === 'absent') content = <input type="checkbox" checked={!!row.is_absent} disabled={excelMode || editingLocked} onChange={event => setTables(current => ({ ...current, [tableKey]: current[tableKey].map(item => item.id === row.id ? { ...item, is_absent: event.target.checked ? 1 : 0 } : item) }))}/>;
-      if (column.kind === 'observation') content = excelMode ? <span className="whitespace-pre-wrap">{row.observation || '-'}</span> : <StableTextarea className={`textarea w-full read-only:bg-gray-100 read-only:text-gray-400 ${row.observation !== savedRow?.observation ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} readOnly={!!row.is_absent || editingLocked} tabIndex={row.is_absent || editingLocked ? -1 : undefined} value={row.observation || ''} onChange={event => setTables(current => ({ ...current, [tableKey]: current[tableKey].map(item => item.id === row.id ? { ...item, observation: event.target.value } : item) }))}/>;
+      if (column.kind === 'activity') content = <div className="records-table-fill-content group/llm-error relative"><StableTextarea className={`textarea w-full read-only:cursor-not-allowed read-only:bg-gray-100 read-only:text-gray-500 ${activityError ? 'border-rose-300 bg-rose-50' : row.summary !== (savedRow?.summary ?? '') ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} readOnly={activityCellLocked || editingLocked} tabIndex={activityCellLocked || editingLocked ? -1 : undefined} title={activityCellLocked ? 'AI 생성 진행 중이라 수정할 수 없습니다.' : undefined} value={row.summary || ''} onChange={event => updateActivitySummary(row.id, date.id, event.target.value)}/>{activityError && <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-80 -translate-x-1/2 rounded-md border border-rose-200 bg-rose-50 p-3 text-left text-xs text-rose-950 shadow-lg group-hover/llm-error:block group-focus-within/llm-error:block"><div className="mb-1 font-semibold text-rose-700">LLM 오류</div><div className="whitespace-pre-wrap">{activityError.error}</div>{activityError.result && <div className="mt-2 whitespace-pre-wrap border-t border-rose-200 pt-2 text-rose-800">{activityError.result}</div>}</div>}</div>;
+      if (column.kind === 'absent') content = <input type="checkbox" checked={!!row.is_absent} disabled={excelMode || editingLocked} onChange={event => editObservation(date.id, row, event.target.checked, row.observation)}/>;
+      if (column.kind === 'observation') content = excelMode ? <span className="whitespace-pre-wrap">{row.observation || '-'}</span> : <StableTextarea className={`textarea w-full read-only:bg-gray-100 read-only:text-gray-400 ${row.observation !== (savedRow?.observation ?? '') ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} readOnly={!!row.is_absent || editingLocked} tabIndex={row.is_absent || editingLocked ? -1 : undefined} value={row.observation || ''} onChange={event => editObservation(date.id, row, !!row.is_absent, event.target.value)}/>;
       if (column.kind === 'reflection') content = row.plus_text || row.minus_text || row.interesting_text
         ? <div className="whitespace-pre-wrap text-xs leading-5"><div><span className="font-medium text-gray-600">Plus:</span> {row.plus_text}</div><div><span className="font-medium text-gray-600">Minus:</span> {row.minus_text}</div><div><span className="font-medium text-gray-600">Interesting:</span> {row.interesting_text}</div></div>
         : <span className="text-gray-300">-</span>;

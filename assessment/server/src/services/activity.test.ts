@@ -1,3 +1,4 @@
+import { trackChange, type ActivityChange, type ActivitySaveResult } from './activityChanges';
 import assert from 'assert';
 import { once } from 'events';
 import { mock } from 'node:test';
@@ -194,6 +195,50 @@ async function testNotebookBatch(root: string, port: number) {
   }
 }
 
+async function testActivityChanges(port: number) {
+  const { queryAll, queryOne } = await import('./db');
+  const save = (changes: ActivityChange[]) => fetch(`http://127.0.0.1:${port}/1/changes`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ changes }),
+  });
+  const draft: ActivityChange = { kind: 'date', dateId: -1, date: '2099-09-15', lessonNo: '1,2', journal: '일지' };
+  const summary: ActivityChange = { kind: 'summary', dateId: -1, studentId: 1, summary: '초안', generated: false };
+  let changes = trackChange(new Map(), draft, true);
+  changes = trackChange(changes, summary, true);
+  changes = trackChange(changes, { ...summary, summary: '' }, false);
+  assert.deepEqual([...changes.values()], [draft]);
+  changes = trackChange(changes, summary, true);
+  changes = trackChange(changes, { ...summary, summary: '최종' }, true);
+  assert.equal(changes.size, 2);
+  const response = await save([
+    ...changes.values(),
+    { kind: 'observation', dateId: -1, studentId: 1, isAbsent: true, note: '관찰' },
+    { kind: 'semester', studentId: 1, summary: '종합' },
+    { ...summary, dateId: 2, generated: true },
+  ]);
+  const body = await response.json() as ActivitySaveResult;
+  assert.ok(response.ok, JSON.stringify(body));
+  const [{ id, clientId, lesson_no }] = body.dates;
+  assert.ok(id > 0);
+  assert.equal(clientId, -1);
+  assert.equal(lesson_no, '1, 2');
+  assert.deepEqual(await queryAll('SELECT summary,manually_edited FROM activity_summaries WHERE activity_date_id=?', [id]),
+    [{ summary: '최종', manually_edited: 1 }]);
+  assert.deepEqual(await queryAll('SELECT is_absent,note FROM activity_observations WHERE activity_date_id=?', [id]),
+    [{ is_absent: 1, note: '관찰' }]);
+  assert.deepEqual(await queryOne('SELECT summarized_at FROM activity_files WHERE activity_date_id=2 AND student_id=1'),
+    { summarized_at: body.summarizedAt });
+  const failed = await save([
+    { ...draft, dateId: id, date: '2099-09-16' },
+    { kind: 'semester', studentId: 1, summary: '취소' },
+    { ...summary, dateId: id, studentId: 99999 },
+  ]);
+  assert.equal(failed.status, 400);
+  assert.deepEqual(await queryOne('SELECT activity_date FROM activity_dates WHERE id=?', [id]), { activity_date: draft.date });
+  assert.deepEqual(await queryOne('SELECT summary FROM activity_semester_summaries WHERE student_id=1'), { summary: '종합' });
+  assert.ok((await save([{ ...summary, dateId: id, summary: '' }])).ok);
+  assert.deepEqual(await queryOne('SELECT summary FROM activity_summaries WHERE activity_date_id=?', [id]), { summary: '' });
+}
+
 async function testFolderImportWithMatchingFilenames(root: string) {
   const previousStorage = process.env.APP_STORAGE_DIR;
   process.env.APP_STORAGE_DIR = path.join(root, 'storage');
@@ -282,6 +327,7 @@ async function testFolderImportWithMatchingFilenames(root: string) {
     assert.equal(reflectionImport.results[0].status, 'read_error');
     assert.match(reflectionImport.results[0].reason, /성찰\.csv.*머리글이 올바르지 않습니다/);
     await testNotebookBatch(root, address.port);
+    await testActivityChanges(address.port);
   } finally {
     server.close();
     closeDb();

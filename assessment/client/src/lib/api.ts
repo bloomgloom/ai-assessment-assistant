@@ -1,3 +1,4 @@
+import type { ActivityChange, ActivitySaveResult } from '../../../server/src/services/activityChanges';
 import axios from 'axios';
 
 const api = axios.create({ baseURL: '/api' });
@@ -341,6 +342,8 @@ export const claudeBatchApi = {
 };
 
 export const activityApi = {
+  saveChanges: (classId: number, changes: ActivityChange[]) =>
+    api.put<ActivitySaveResult>(`/activity/${classId}/changes`, { changes }),
   getDates: (classId: number) => api.get(`/activity/${classId}/dates`, { params: { t: Date.now() } }),
   addDate: (classId: number, data: Record<string, unknown>) => api.post(`/activity/${classId}/dates`, data),
   updateDate: (classId: number, id: number, data: Record<string, unknown>) => api.patch(`/activity/${classId}/dates/${id}`, data),
