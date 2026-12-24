@@ -258,7 +258,8 @@ router.get('/plans/:subject', async (req, res) => {
     if (settings.record_mode !== 'excel') return res.status(400).json({ error: message });
     linkError = message;
   }
-  res.json({ settings, rows, linkError, missingSourceFiles: rows.length ? missingSourceFiles(rows) : [] });
+  const checkSources = req.query.checkSources !== 'false';
+  res.json({ settings, rows, linkError, missingSourceFiles: checkSources ? missingSourceFiles(rows) : [] });
 });
 
 router.put('/plans/:subject', async (req, res) => {

@@ -169,6 +169,23 @@ async function testNotebookBatch(root: string, port: number) {
     });
     assert.match(await immediate.text(), /"type":"progress"/);
     assert.equal(direct.mock.callCount(), 2);
+    const missing = path.join(root, 'missing-source.ipynb');
+    await execute("UPDATE lesson_plans SET other_files=? WHERE id='plan'", [missing]);
+    const plansUrl = `http://127.0.0.1:${port}/plans/테스트?year=2099&semester=1&grade=2`;
+    const checked = await (await fetch(plansUrl)).json() as { missingSourceFiles: string[] };
+    const unchecked = await (await fetch(plansUrl + '&checkSources=false')).json() as { missingSourceFiles: string[] };
+    assert.ok(checked.missingSourceFiles.includes(missing));
+    assert.deepEqual(unchecked.missingSourceFiles, []);
+    for (const route of ['generate', 'batch']) {
+      const blocked = await fetch(`http://127.0.0.1:${port}/1/${route}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'date', targets }),
+      });
+      assert.match(await blocked.text(), /missing-source\.ipynb/);
+    }
+    assert.equal(direct.mock.callCount(), 2);
+    assert.equal(submit.mock.callCount(), 1);
+    // The missing source for lesson 1 must not block the following lesson 3 requests.
     const code = path.join(root, 'code.js');
     fs.writeFileSync(code, 'console.log(1234)');
     await execute("INSERT INTO activity_files(student_id,activity_date_id,filename,filepath) VALUES(1,3,'code.js',?)", [code]);
@@ -240,14 +257,67 @@ async function testActivityChanges(port: number) {
   assert.deepEqual(await queryOne('SELECT summary FROM activity_summaries WHERE activity_date_id=?', [id]), { summary: '' });
 }
 
+async function testJournalReads(root: string, port: number) {
+  const { execute } = await import('./db');
+  await execute(`INSERT INTO subject_plan_settings(year,semester,grade,subject,record_mode,source_filepath)
+    VALUES(2099,1,2,'테스트','excel',?)`, [path.join(root, 'journal.xlsx')]);
+  const opened = mock.method(WorkbookGateway, 'open');
+  const url = `http://127.0.0.1:${port}/1`;
+  try {
+    const load = async () => {
+      const response = await fetch(url + '/dates?includePlans=true');
+      const data = await response.json() as { dates: { activity_date: string }[]; observations: unknown[]; plans: unknown[] };
+      assert.ok(response.ok, JSON.stringify(data));
+      return data;
+    };
+    const first = await load();
+    assert.equal(first.plans.length, 4);
+    assert.ok(first.observations.length);
+    for (const row of first.dates) assert.ok((await fetch(url + '/table?date=' + row.activity_date)).ok);
+    assert.equal(opened.mock.callCount(), 1);
+    const form = new FormData();
+    form.append('studentId', '2');
+    form.append('date', '2099-08-11');
+    form.append('files', new Blob(['test']), 'unmatched.txt');
+    const single = await fetch(url + '/files', { method: 'POST', body: form });
+    const body = await single.json() as { fileCells: { studentId: number; dateId: number; files: unknown[] }[] };
+    assert.ok(single.ok, JSON.stringify(body));
+    assert.equal(body.fileCells.length, 1);
+    assert.equal(body.fileCells[0].studentId, 2);
+    assert.equal(body.fileCells[0].dateId, 1);
+    assert.equal(body.fileCells[0].files.length, 1);
+    assert.equal(opened.mock.callCount(), 1);
+
+    const folderPath = path.join(root, 'journal-upload', '20102_라마바');
+    fs.mkdirSync(folderPath, { recursive: true });
+    fs.writeFileSync(path.join(folderPath, 'new.txt'), 'new');
+    const upload = (existingPolicy = '') => fetch(url + '/import', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folderPath, selectedDate: '2099-08-11', journalPrepared: true, existingPolicy }),
+    });
+    assert.deepEqual((await load()).observations, []);
+    assert.equal((await upload()).status, 409);
+    const appended = await upload('append');
+    const result = await appended.json() as { fileCells: { files: unknown[]; pending: number }[] };
+    assert.ok(appended.ok, JSON.stringify(result));
+    assert.equal(result.fileCells.length, 1);
+    assert.equal(result.fileCells[0].files.length, 2);
+    assert.equal(result.fileCells[0].pending, 5);
+    assert.equal(opened.mock.callCount(), 2);
+  } finally {
+    opened.mock.restore();
+  }
+}
+
 async function testFolderImportWithMatchingFilenames(root: string) {
   const previousStorage = process.env.APP_STORAGE_DIR;
   process.env.APP_STORAGE_DIR = path.join(root, 'storage');
   const { closeDb, execute, initDb, queryAll } = await import('./db');
   const { resolveStoredPath } = await import('./storage');
   const { default: activityRouter } = await import('../routes/activity');
+  const { default: lessonPlansRouter } = await import('../routes/lessonPlans');
   const app = express();
-  app.use(express.json(), activityRouter);
+  app.use(express.json(), activityRouter, lessonPlansRouter);
   const server = app.listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
@@ -269,7 +339,7 @@ async function testFolderImportWithMatchingFilenames(root: string) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ folderPath, selectedDate: '2099-08-11', existingPolicy }),
       });
-      const data = await response.json() as { added: number; updated: number; unchanged: number; errorCount: number; error: string };
+      const data = await response.json() as { fileCells: { files: unknown[] }[]; added: number; updated: number; unchanged: number; errorCount: number; error: string };
       return { status: response.status, data };
     };
     const files = () => queryAll<{ filename: string; original_filename: string; filepath: string }>(
@@ -286,6 +356,7 @@ async function testFolderImportWithMatchingFilenames(root: string) {
     const replaced = await upload('replace');
     assert.equal(replaced.status, 200, JSON.stringify(replaced.data));
     assert.equal(replaced.data.updated, 1);
+    assert.equal(replaced.data.fileCells[0].files.length, 1);
     assert.deepEqual(contents(await files()), ['replacement']);
     assert.equal((await files())[0].filename, filename);
 
@@ -304,6 +375,7 @@ async function testFolderImportWithMatchingFilenames(root: string) {
 
     const skipped = await upload('skip');
     assert.equal(skipped.data.unchanged, 2);
+    assert.deepEqual(skipped.data.fileCells, []);
     fs.writeFileSync(path.join(folderPath, 'bad.txt'), 'rejected');
     await execute(`CREATE TRIGGER reject_test_file BEFORE INSERT ON activity_files
       WHEN NEW.filename='bad.txt' BEGIN SELECT RAISE(ABORT, 'synthetic save failure'); END`);
@@ -329,6 +401,7 @@ async function testFolderImportWithMatchingFilenames(root: string) {
     assert.match(reflectionImport.results[0].reason, /성찰\.csv.*머리글이 올바르지 않습니다/);
     await testNotebookBatch(root, address.port);
     await testActivityChanges(address.port);
+    await testJournalReads(root, address.port);
   } finally {
     server.close();
     closeDb();

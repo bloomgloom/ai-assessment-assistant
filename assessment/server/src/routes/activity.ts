@@ -8,7 +8,7 @@ import { ACTIVITY_RECORDS_DIR, TEMP_DIR, ensureDir, moveFileToTrash, resolveStor
 import { entriesFromImportSource } from '../services/importEntries';
 import { ArtifactImportService, parseBulkExistingPolicy, preflightArtifactImports, type ArtifactImportResult } from '../services/artifactImportService';
 import { lessonSourcePath } from '../services/lessonSourcePath';
-import { readPlanRows } from './lessonPlans';
+import { readPlanRows, readSettings } from './lessonPlans';
 import { WorkbookGateway, type LessonPlanRow } from '../services/lessonPlanExcel';
 import { artifactIntroStripOptions, extractIpynbInputText, prepareStudentPrompt, ACTIVITY_REQUEST, type ArtifactRow } from '../services/artifactPrompt';
 import { buildAnthropicMessageParams, callLLM, createAnthropicMessageBatch, getLLMSettings, type AnthropicBatchRequest, type LLMPrompt, type LLMSettings } from '../services/llm';
@@ -62,12 +62,7 @@ async function assertAppMode(cls: ClassRow): Promise<void> {
   if (settings?.record_mode === 'excel') throw new Error('엑셀 모드에서는 날짜와 관찰을 앱에서 수정할 수 없습니다.');
 }
 
-async function syncAppProgress(classId: string | number): Promise<void> {
-  const cls = await classById(classId);
-  if (!cls) return;
-  const settings = await planSettings(cls);
-  if (settings?.record_mode === 'excel') return;
-  const rows = await readPlanRows(cls, settings);
+async function syncAppProgress(classId: number, rows: LessonPlanRow[]) {
   const dates = await queryAll<{ id: number; lesson_no: ActivityLessons; progress: string }>('SELECT id,lesson_no,progress FROM activity_dates WHERE class_id=?', [classId]);
   for (const date of dates) {
     const progress = activityProgressForLesson(rows, date.lesson_no);
@@ -75,15 +70,14 @@ async function syncAppProgress(classId: string | number): Promise<void> {
   }
 }
 
-async function syncExcelClass(classId: string | number): Promise<void> {
-  const cls = await classById(classId);
-  if (!cls) throw new Error('수업을 찾을 수 없습니다.');
-  const settings = await planSettings(cls);
-  if (settings?.record_mode !== 'excel') return;
+async function syncExcelClass(cls: ClassRow, settings: Awaited<ReturnType<typeof readSettings>>) {
+  const classId = cls.id;
   const excelPath = resolveStoredPath(settings.source_filepath || settings.excel_path || '');
   if (!excelPath || !fs.existsSync(excelPath)) throw new Error('일지 엑셀 파일을 찾을 수 없습니다.');
   const reader = await WorkbookGateway.open(excelPath);
   const dates = reader.readClassroom(cls.room);
+  const plans = reader.readPlans();
+  const observations: Array<{ dateId: number; studentId: number; is_absent: number; observation: string }> = [];
   const students = await queryAll<StudentRow>('SELECT id,student_num,name FROM class_students WHERE class_id=?', [classId]);
   await transaction(async () => {
     for (const item of dates) {
@@ -91,7 +85,9 @@ async function syncExcelClass(classId: string | number): Promise<void> {
         `INSERT INTO activity_dates(class_id,activity_date,lesson_no,progress,journal,source_mode,updated_at)
          VALUES(?,?,?,?,?,'excel',datetime('now'))
          ON CONFLICT(class_id,activity_date) DO UPDATE SET lesson_no=excluded.lesson_no,progress=excluded.progress,
-           journal=excluded.journal,source_mode='excel',updated_at=datetime('now')`,
+           journal=excluded.journal,source_mode='excel',updated_at=datetime('now')
+         WHERE lesson_no IS NOT excluded.lesson_no OR progress IS NOT excluded.progress
+            OR journal IS NOT excluded.journal OR source_mode!='excel'`,
         [classId, item.date, item.lessonNo, item.progress, item.journal]
       );
       const dateRow = await queryOne<{ id: number }>('SELECT id FROM activity_dates WHERE class_id=? AND activity_date=?', [classId, item.date]);
@@ -102,18 +98,22 @@ async function syncExcelClass(classId: string | number): Promise<void> {
         const student = students.find(candidate => candidate.student_num === expectedStudentNum);
         if (!student) continue;
         observedStudents.add(student.id);
-        await execute(
+        const saved = await execute(
           `INSERT INTO activity_observations(student_id,activity_date_id,is_absent,note,updated_at)
            VALUES(?,?,?,?,datetime('now'))
-           ON CONFLICT(student_id,activity_date_id) DO UPDATE SET is_absent=excluded.is_absent,note=excluded.note,updated_at=datetime('now')`,
+           ON CONFLICT(student_id,activity_date_id) DO UPDATE SET is_absent=excluded.is_absent,note=excluded.note,updated_at=datetime('now')
+           WHERE is_absent IS NOT excluded.is_absent OR note IS NOT excluded.note`,
           [student.id, dateRow.id, observation.absent ? 1 : 0, observation.note]
         );
+        if (saved.rowsAffected) observations.push({ dateId: dateRow.id, studentId: student.id,
+          is_absent: Number(observation.absent), observation: observation.note });
       }
       const existingObservations = await queryAll<{ student_id: number }>(
         'SELECT student_id FROM activity_observations WHERE activity_date_id=?', [dateRow.id]
       );
       for (const { student_id } of existingObservations) {
         if (!observedStudents.has(student_id)) {
+          observations.push({ dateId: dateRow.id, studentId: student_id, is_absent: 0, observation: '' });
           await execute('DELETE FROM activity_observations WHERE activity_date_id=? AND student_id=?', [dateRow.id, student_id]);
         }
       }
@@ -122,29 +122,37 @@ async function syncExcelClass(classId: string | number): Promise<void> {
     if (activeDates.length) {
       await execute(
         `UPDATE activity_dates SET source_mode='excel_deleted',updated_at=datetime('now')
-         WHERE class_id=? AND source_mode IN ('excel','excel_deleted') AND activity_date NOT IN (${activeDates.map(() => '?').join(',')})`,
+         WHERE class_id=? AND source_mode='excel' AND activity_date NOT IN (${activeDates.map(() => '?').join(',')})`,
         [classId, ...activeDates]
       );
     } else {
       await execute(
         `UPDATE activity_dates SET source_mode='excel_deleted',updated_at=datetime('now')
-         WHERE class_id=? AND source_mode IN ('excel','excel_deleted')`,
+         WHERE class_id=? AND source_mode='excel'`,
         [classId]
       );
     }
   });
+  return { plans, observations };
 }
 
 router.get('/:classId/dates', async (req, res) => {
   try {
-    await syncExcelClass(req.params.classId);
-    await syncAppProgress(req.params.classId);
+    const cls = await classById(req.params.classId);
+    if (!cls) throw new Error('수업을 찾을 수 없습니다.');
+    const settings = await readSettings(cls);
+    const excel = settings.record_mode === 'excel' ? await syncExcelClass(cls, settings) : null;
+    const plans = excel?.plans ?? await readPlanRows(cls, settings);
+    if (!excel) await syncAppProgress(cls.id, plans);
     const rows = await queryAll<any>(
       `SELECT d.*,
          (SELECT COUNT(*) FROM activity_files f WHERE f.activity_date_id=d.id AND COALESCE(f.summarized_at,'')='') AS pending_file_count
        FROM activity_dates d WHERE d.class_id=? AND d.source_mode!='excel_deleted' ORDER BY d.activity_date,d.id`,
       [req.params.classId]
     );
+    if (req.query.includePlans === 'true') {
+      return res.json({ dates: rows, settings, plans, observations: excel?.observations ?? [] });
+    }
     res.json(rows);
   } catch (error) { res.status(400).json({ error: error instanceof Error ? error.message : String(error) }); }
 });
@@ -200,7 +208,7 @@ router.delete('/:classId/dates/:id', async (req, res) => {
 
 router.get('/:classId/table', async (req, res) => {
   try {
-    await syncExcelClass(req.params.classId);
+    // The dates request already synchronized the workbook for the whole class.
     const date = String(req.query.date || '');
     const dateRow = await queryOne<any>("SELECT * FROM activity_dates WHERE class_id=? AND activity_date=? AND source_mode!='excel_deleted'", [req.params.classId, date]);
     if (!dateRow) return res.status(404).json({ error: '날짜 칸을 찾을 수 없습니다.' });
@@ -441,7 +449,8 @@ router.post('/:classId/files', upload.array('files'), async (req, res) => {
       existingFilenames.add(filename);
       added += 1;
     }
-    res.json({ ok: true, added, unchanged });
+    const fileCells = added ? await changedFileCells([[student.id, dateRow.id]]) : [];
+    res.json({ ok: true, added, unchanged, fileCells });
   } catch (error) {
     res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
   } finally {
@@ -455,7 +464,28 @@ function originalFilename(filename: string): string {
 
 type ActivityImportDb = Pick<ReturnType<typeof getClient>, 'execute'>;
 
-async function importReflections(buffer: Buffer, filename: string, student: StudentRow, db: ActivityImportDb): Promise<number> {
+// Return the final file list once per affected cell, including retained files on append.
+async function changedFileCells(keys: Array<[number, number]>) {
+  if (!keys.length) return [];
+  const files = await queryAll<{ student_id: number; activity_date_id: number; id: number; filename: string; summarized_at: string }>(
+    `SELECT f.student_id,f.activity_date_id,f.id,f.filename,f.summarized_at
+     FROM json_each(?) k JOIN activity_files f
+       ON f.student_id=json_extract(k.value,'$[0]') AND f.activity_date_id=json_extract(k.value,'$[1]')
+     ORDER BY f.uploaded_at,f.id`, [JSON.stringify(keys)]);
+  const cells = new Map(keys.map(([studentId, dateId]) =>
+    [`${studentId}:${dateId}`, { studentId, dateId, files: [] as Array<{ id: number; filename: string; summarized_at: string }> }]));
+  for (const { student_id, activity_date_id, ...file } of files) {
+    cells.get(`${student_id}:${activity_date_id}`)!.files.push(file);
+  }
+  const counts = await queryAll<{ activity_date_id: number; pending: number }>(
+    `SELECT activity_date_id,COUNT(*) AS pending FROM activity_files
+     WHERE activity_date_id IN (SELECT value FROM json_each(?)) AND COALESCE(summarized_at,'')=''
+     GROUP BY activity_date_id`, [JSON.stringify([...new Set(keys.map(([, dateId]) => dateId))])]);
+  const pending = new Map(counts.map(row => [row.activity_date_id, row.pending]));
+  return [...cells.values()].map(cell => ({ ...cell, pending: pending.get(cell.dateId) ?? 0 }));
+}
+
+async function importReflections(buffer: Buffer, filename: string, student: StudentRow, db: ActivityImportDb, onSaved: (record: ReturnType<typeof parseActivityReflectionCsv>[number]) => void): Promise<number> {
   let records: ReturnType<typeof parseActivityReflectionCsv>;
   try {
     records = parseActivityReflectionCsv(buffer);
@@ -471,6 +501,7 @@ async function importReflections(buffer: Buffer, filename: string, student: Stud
        interesting_text=excluded.interesting_text,updated_at=datetime('now')`,
       args: [student.id, record.date, record.topic, record.plus, record.minus, record.interesting],
     });
+    onSaved(record);
   }
   return records.length;
 }
@@ -480,7 +511,10 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
   try {
     const cls = await classById(req.params.classId);
     if (!cls) throw new Error('수업을 찾을 수 없습니다.');
-    await syncExcelClass(cls.id);
+    if (String(req.body.journalPrepared) !== 'true') {
+      const settings = await readSettings(cls);
+      if (settings.record_mode === 'excel') await syncExcelClass(cls, settings);
+    }
     const folderPath = String(req.body.folderPath || '');
     const selectedDate = String(req.body.selectedDate || '');
     const allowDateFolders = req.body.allowDateFolders === true || req.body.allowDateFolders === 'true';
@@ -561,6 +595,8 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
       | { kind: 'reflection' }
       | { kind: 'artifact'; activityDate: string; dateId: number };
     let reflections = 0;
+    const changedFiles = new Map<string, [number, number]>();
+    const reflectionCells: Array<{ dateId: number; studentId: number; topic: string; plus_text: string; minus_text: string; interesting_text: string }> = [];
     let importDb: ActivityImportDb = getClient();
     const replacedCellKeys = new Set<string>();
     const newPaths: string[] = [];
@@ -580,7 +616,11 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
       },
       store: async context => {
         if (context.target.kind === 'reflection') {
-          const count = await importReflections(context.buffer, context.filename, context.student, importDb);
+          const count = await importReflections(context.buffer, context.filename, context.student, importDb, record => {
+            const dateId = dateMap.get(record.date);
+            if (dateId) reflectionCells.push({ dateId, studentId: context.student.id, topic: record.topic,
+              plus_text: record.plus, minus_text: record.minus, interesting_text: record.interesting });
+          });
           reflections += count;
           return { path: context.path, status: 'reflection', ...resultStudent(context.student), reason: `${count}개 성찰 반영` };
         }
@@ -607,6 +647,7 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
           throw error;
         }
         if (existingPolicy === 'replace') newPaths.push(targetPath);
+        changedFiles.set(targetKey(context.student.id, context.target.dateId), [context.student.id, context.target.dateId]);
         const replaced = replacedCellKeys.has(targetKey(context.student.id, context.target.dateId));
         return { path: context.path, status: replaced ? 'updated' : 'added', ...resultStudent(context.student), date: context.target.activityDate, filename };
       },
@@ -623,7 +664,10 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
             sql: 'DELETE FROM activity_files WHERE student_id=? AND activity_date_id=? RETURNING filepath',
             args: [student.id, dateId],
           });
-          if (removed.rows.length) replacedCellKeys.add(key);
+          if (removed.rows.length) {
+            replacedCellKeys.add(key);
+            changedFiles.set(key, [student.id, dateId]);
+          }
           for (const row of removed.rows) replacedPaths.add(String(row.filepath));
         }
         imported = await importer.run(entries);
@@ -652,7 +696,8 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
     const added = results.filter(result => result.status === 'added').length;
     const updated = results.filter(result => result.status === 'updated').length;
     const unchanged = results.filter(result => result.status === 'unchanged').length;
-    res.json({ message: '활동 기록 불러오기를 완료했습니다.', total: imported.total, added, updated, unchanged, reflections,
+    const fileCells = await changedFileCells([...changedFiles.values()]);
+    res.json({ fileCells, reflectionCells, message: '활동 기록 불러오기를 완료했습니다.', total: imported.total, added, updated, unchanged, reflections,
       studentCount: imported.matchedStudentIds.size, unmatchedCount: results.filter(r => r.status === 'unmatched').length,
       dateMissingCount: results.filter(r => r.status === 'date_missing').length,
       conflictCount: results.filter(r => r.status === 'conflict').length,

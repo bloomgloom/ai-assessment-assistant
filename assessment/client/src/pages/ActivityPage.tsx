@@ -34,8 +34,29 @@ import { findTargetClass, useRecordsFindTarget } from '../features/records/useRe
 interface ActivityDate { id: number; activity_date: string; lesson_no: ActivityLessons; progress: string; journal: string; source_mode: string; pending_file_count: number; updated_at?: string }
 interface ActivityFile { id: number; filename: string; summarized_at: string }
 interface StudentRow { id: number; student_num: number; name: string; summary: string; saved_summary: string; manually_edited?: number; is_absent: number; observation: string; topic: string; plus_text: string; minus_text: string; interesting_text: string; semester_summary?: string; files: ActivityFile[] }
+type ActivityTables = Record<string, StudentRow[]>;
+type CellUpdate = { dateId: number; studentId: number } & Partial<Pick<StudentRow,
+  'files' | 'is_absent' | 'observation' | 'topic' | 'plus_text' | 'minus_text' | 'interesting_text'>>;
+interface UploadResult {
+  fileCells: Array<CellUpdate & { files: ActivityFile[]; pending: number }>;
+  reflectionCells?: CellUpdate[];
+}
+
+function patchTables(current: ActivityTables, updates: CellUpdate[]) {
+  if (!updates.length) return current;
+  const next = { ...current };
+  for (const { dateId, studentId, ...fields } of updates) {
+    const rows = next[dateId];
+    const index = rows?.findIndex(row => row.id === studentId) ?? -1;
+    if (index < 0) continue;
+    if (rows === current[dateId]) next[dateId] = rows.slice();
+    next[dateId][index] = { ...rows[index], ...fields };
+  }
+  return next;
+}
+
 interface PlanRow extends PlanSources { lessonNo: number; progress: string }
-interface PendingActivityImport { file?: File; folderPath?: string; selectedDate: string; allowDateFolders: boolean }
+interface PendingActivityImport { preparedClassId?: number; file?: File; folderPath?: string; selectedDate: string; allowDateFolders: boolean }
 type ActivityView = 'activity' | 'observation' | 'reflection' | 'comprehensive';
 const activityFindTypes: Array<{ value: ActivityView; label: string }> = [
   { value: 'activity', label: '활동' },
@@ -108,17 +129,31 @@ export default function ActivityPage() {
 
   const loadSettings = async (item = selectedClass) => {
     if (!item) return;
-    const { data } = await lessonPlansApi.getPlans(scopeOf(item));
+    const { data } = await lessonPlansApi.getPlans(scopeOf(item), { checkSources: false });
     if (activeClassIdRef.current !== item.id) return;
     setSettings(data.settings);
     setPlanRows((data.rows || []) as PlanRow[]);
     setPlanLinkError(data.linkError ? { classId: item.id, message: data.linkError } : undefined);
   };
-  const loadDates = async (targetClassId = classId) => {
+  const loadDates = async (targetClassId = classId, beforeImport = false) => {
     if (!targetClassId) return [] as ActivityDate[];
     const { data } = await activityApi.getDates(targetClassId);
-    const rows = data as ActivityDate[];
+    const rows = data.dates as ActivityDate[];
     if (activeClassIdRef.current !== targetClassId) return rows;
+    if (beforeImport) {
+      // Only newly visible dates need a table. Keep existing file lists and edits.
+      const additional = await fetchTables(rows.filter(date => !tables[date.id]), targetClassId);
+      if (activeClassIdRef.current !== targetClassId) return rows;
+      const mergeJournal = (current: ActivityTables) => {
+        const next = Object.fromEntries(rows.map(date => [date.id, additional[date.id] ?? current[date.id]]));
+        return patchTables(next, data.observations);
+      };
+      setTables(mergeJournal);
+      setSavedTables(mergeJournal);
+    }
+    setSettings(data.settings);
+    setPlanRows(data.plans);
+    setPlanLinkError(undefined);
     setDates(rows);
     setSavedDates(rows);
     setSelectedDate(current => current === 'all' || rows.some(row => row.activity_date === current) ? current : 'all');
@@ -137,12 +172,15 @@ export default function ActivityPage() {
     setRosterStudents(rows);
     return rows;
   };
+  const fetchTables = async (rows: ActivityDate[], targetClassId: number): Promise<ActivityTables> => {
+    const responses = await Promise.all(rows.map(row => activityApi.getTable(targetClassId, row.activity_date)));
+    return Object.fromEntries(responses.map(({ data }) => [data.date.id, data.students]));
+  };
   const loadTables = async (targetDates: ActivityDate[], targetClassId = classId) => {
     if (!targetClassId) return;
     const draftKeys = new Set(targetDates.filter(row => row.id < 0).map(row => String(row.id)));
     const actualDates = targetDates.filter(row => row.id > 0);
-    const responses = await Promise.all(actualDates.map(row => activityApi.getTable(targetClassId, row.activity_date)));
-    const next: Record<string, StudentRow[]> = Object.fromEntries(responses.map(response => [String(response.data.date.id), response.data.students as StudentRow[]]));
+    const next = await fetchTables(actualDates, targetClassId);
     if (activeClassIdRef.current !== targetClassId) return;
     setTables(current => ({ ...Object.fromEntries(Object.entries(current).filter(([key]) => draftKeys.has(key))), ...next }));
     setSavedTables(structuredClone(next));
@@ -154,7 +192,7 @@ export default function ActivityPage() {
     setLoading(true);
     try {
       const rows = await loadDates();
-      await Promise.all([loadSettings(), loadTables(rows), loadClaudeBatchJobs(classId), loadRoster(classId)]);
+      await Promise.all([loadTables(rows), loadClaudeBatchJobs(classId), loadRoster(classId)]);
     } catch (error: any) { alert(error?.response?.data?.error || '활동 기록을 새로고침하지 못했습니다.'); }
     finally { setLoading(false); }
   };
@@ -179,7 +217,6 @@ export default function ActivityPage() {
     setLoading(true);
     void Promise.all([
       loadDates(classId).then(rows => loadTables(rows, classId)),
-      loadSettings(item),
       loadClaudeBatchJobs(classId),
       loadRoster(classId),
     ]).catch((error: any) => {
@@ -245,6 +282,7 @@ export default function ActivityPage() {
     return () => window.removeEventListener('beforeunload', handler);
   }, [isDirty]);
 
+  const savedDateValues = useMemo(() => new Map(savedDates.map(row => [row.id, row.activity_date])), [savedDates]);
   const visibleDates = filterColumnGroups(dates, selectedDate, date => date.activity_date);
   const students = useMemo(() => [...rosterStudents].sort((a, b) => a.student_num - b.student_num), [rosterStudents]);
   const tableViewKey = `activity:${classId}`;
@@ -450,16 +488,35 @@ export default function ActivityPage() {
     }
     catch (error: any) { alert(error?.response?.data?.error || '날짜를 삭제하지 못했습니다.'); }
   };
+  const applyUpload = ({ fileCells, reflectionCells = [] }: UploadResult) => {
+    const updates = [...reflectionCells, ...fileCells.map(({ studentId, dateId, files }) => ({ studentId, dateId, files }))];
+    if (!updates.length) return;
+    setTables(current => patchTables(current, updates));
+    setSavedTables(current => patchTables(current, updates));
+    if (fileCells.length) {
+      const counts = new Map(fileCells.map(cell => [cell.dateId, cell.pending]));
+      const updateCounts = (rows: ActivityDate[]) => rows.map(row =>
+        counts.has(row.id) ? { ...row, pending_file_count: counts.get(row.id)! } : row);
+      setDates(updateCounts);
+      setSavedDates(updateCounts);
+    }
+  };
   const runActivityImport = async (pending: PendingActivityImport, existingPolicy: BulkExistingPolicy | '' = ''): Promise<void> => {
     if (!classId) return;
     setLoading(true);
     try {
+      if (!pending.preparedClassId) {
+        if (excelMode || !settings) await loadDates(classId, true);
+        pending = { ...pending, preparedClassId: classId };
+      }
+      if (pending.preparedClassId !== classId || activeClassIdRef.current !== classId) return;
       const response = pending.file
         ? await activityApi.importZip(classId, pending.file, pending.selectedDate, pending.allowDateFolders, existingPolicy)
         : await activityApi.importFolder(classId, pending.folderPath || '', pending.selectedDate, pending.allowDateFolders, existingPolicy);
+      if (activeClassIdRef.current !== classId) return;
       setPendingActivityImport(null);
       setResult(response.data);
-      await refresh();
+      applyUpload(response.data);
     } catch (error: any) {
       const data = error?.response?.data;
       if (error?.response?.status === 409 && data?.code === 'DATE_FOLDERS_FOUND') {
@@ -497,14 +554,8 @@ export default function ActivityPage() {
     const key = `${student.id}:${date.id}`;
     setUploadingCell(key);
     try {
-      await activityApi.uploadFiles(classId, student.id, date.activity_date, files);
-      const { data } = await activityApi.getTable(classId, date.activity_date);
-      const refreshed = (data.students as StudentRow[]).find(item => item.id === student.id);
-      if (refreshed && activeClassIdRef.current === classId) {
-        const tableKey = String(date.id);
-        setTables(current => ({ ...current, [tableKey]: (current[tableKey] || []).map(item => item.id === student.id ? { ...item, files: refreshed.files } : item) }));
-        setSavedTables(current => ({ ...current, [tableKey]: (current[tableKey] || []).map(item => item.id === student.id ? { ...item, files: refreshed.files } : item) }));
-      }
+      const { data } = await activityApi.uploadFiles(classId, student.id, date.activity_date, files);
+      if (activeClassIdRef.current === classId) applyUpload(data);
     } catch (error: any) {
       alert(error?.response?.data?.error || '학생 산출물을 업로드하지 못했습니다.');
     } finally { setUploadingCell(''); }
@@ -701,7 +752,7 @@ export default function ActivityPage() {
       let content: React.ReactNode = '-';
       const tableKey = String(date.id);
       const savedRow = savedTables[tableKey]?.find(item => item.id === row.id);
-      if (column.kind === 'files') content = <CompactArtifactCell files={row.files || []} pending={pendingFiles} uploading={uploadingCell === `${student.id}:${date.id}`} onPreview={file => openArtifactPreview({ id: file.id, filename: file.filename, source: 'activity' })} onUpload={editingLocked ? undefined : files => uploadStudentFiles(student, date, files)}/>;
+      if (column.kind === 'files') content = <CompactArtifactCell files={row.files || []} pending={pendingFiles} uploading={uploadingCell === `${student.id}:${date.id}`} onPreview={file => openArtifactPreview({ id: file.id, filename: file.filename, source: 'activity' })} onUpload={editingLocked || !!uploadingCell || savedDateValues.get(date.id) !== date.activity_date ? undefined : files => uploadStudentFiles(student, date, files)}/>;
       if (column.kind === 'activity') content = <div className="records-table-fill-content group/llm-error relative"><StableTextarea className={`textarea w-full read-only:cursor-not-allowed read-only:bg-gray-100 read-only:text-gray-500 ${activityError ? 'border-rose-300 bg-rose-50' : row.summary !== (savedRow?.summary ?? '') ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} readOnly={activityCellLocked || editingLocked} tabIndex={activityCellLocked || editingLocked ? -1 : undefined} title={activityCellLocked ? 'AI 생성 진행 중이라 수정할 수 없습니다.' : undefined} value={row.summary || ''} onChange={event => updateActivitySummary(row.id, date.id, event.target.value)}/>{activityError && <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-80 -translate-x-1/2 rounded-md border border-rose-200 bg-rose-50 p-3 text-left text-xs text-rose-950 shadow-lg group-hover/llm-error:block group-focus-within/llm-error:block"><div className="mb-1 font-semibold text-rose-700">LLM 오류</div><div className="whitespace-pre-wrap">{activityError.error}</div>{activityError.result && <div className="mt-2 whitespace-pre-wrap border-t border-rose-200 pt-2 text-rose-800">{activityError.result}</div>}</div>}</div>;
       if (column.kind === 'absent') content = <input type="checkbox" checked={!!row.is_absent} disabled={excelMode || editingLocked} onChange={event => editObservation(date.id, row, event.target.checked, row.observation)}/>;
       if (column.kind === 'observation') content = excelMode ? <span className="whitespace-pre-wrap">{row.observation || '-'}</span> : <StableTextarea className={`textarea w-full read-only:bg-gray-100 read-only:text-gray-400 ${row.observation !== (savedRow?.observation ?? '') ? 'border-amber-300 bg-amber-50' : ''}`} style={{ minHeight: 80, height: rowTextareaHeight }} readOnly={!!row.is_absent || editingLocked} tabIndex={row.is_absent || editingLocked ? -1 : undefined} value={row.observation || ''} onChange={event => editObservation(date.id, row, !!row.is_absent, event.target.value)}/>;

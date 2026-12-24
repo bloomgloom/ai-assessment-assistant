@@ -312,7 +312,8 @@ export const lessonPlansApi = {
   getSettings: (scope: AcademicSubjectScope) => api.get(`/lesson-plans/settings/${encodeURIComponent(scope.subject)}`, { params: scope }),
   saveSettings: (scope: AcademicSubjectScope, settings: Record<string, unknown>) =>
     api.put(`/lesson-plans/settings/${encodeURIComponent(scope.subject)}`, { ...scope, ...settings }),
-  getPlans: (scope: AcademicSubjectScope) => api.get(`/lesson-plans/plans/${encodeURIComponent(scope.subject)}`, { params: scope }),
+  getPlans: (scope: AcademicSubjectScope, { checkSources = true } = {}) =>
+    api.get(`/lesson-plans/plans/${encodeURIComponent(scope.subject)}`, { params: { ...scope, checkSources } }),
   savePlans: (scope: AcademicSubjectScope, rows: unknown[]) =>
     api.put(`/lesson-plans/plans/${encodeURIComponent(scope.subject)}`, { ...scope, rows }),
   uploadSource: (scope: AcademicSubjectScope, file: File) => {
@@ -344,7 +345,7 @@ export const claudeBatchApi = {
 export const activityApi = {
   saveChanges: (classId: number, changes: ActivityChange[]) =>
     api.put<ActivitySaveResult>(`/activity/${classId}/changes`, { changes }),
-  getDates: (classId: number) => api.get(`/activity/${classId}/dates`, { params: { t: Date.now() } }),
+  getDates: (classId: number) => api.get(`/activity/${classId}/dates`, { params: { includePlans: true, t: Date.now() } }),
   addDate: (classId: number, data: Record<string, unknown>) => api.post(`/activity/${classId}/dates`, data),
   updateDate: (classId: number, id: number, data: Record<string, unknown>) => api.patch(`/activity/${classId}/dates/${id}`, data),
   deleteDate: (classId: number, id: number) => api.delete(`/activity/${classId}/dates/${id}`),
@@ -359,10 +360,11 @@ export const activityApi = {
     files.forEach(file => form.append('files', file));
     return api.post(`/activity/${classId}/files`, form);
   },
-  importFolder: (classId: number, folderPath: string, selectedDate: string, allowDateFolders = false, existingPolicy = '') => api.post(`/activity/${classId}/import`, { folderPath, selectedDate, allowDateFolders, existingPolicy }),
+  importFolder: (classId: number, folderPath: string, selectedDate: string, allowDateFolders = false, existingPolicy = '') => api.post(`/activity/${classId}/import`, { folderPath, selectedDate, allowDateFolders, existingPolicy, journalPrepared: true }),
   importZip: (classId: number, file: File, selectedDate: string, allowDateFolders = false, existingPolicy = '') => {
     const form = new FormData();
     form.append('file', file);
+    form.append('journalPrepared', 'true');
     form.append('selectedDate', selectedDate);
     form.append('allowDateFolders', String(allowDateFolders));
     if (existingPolicy) form.append('existingPolicy', existingPolicy);
