@@ -14,13 +14,13 @@ import {
   type AnthropicBatchRequest,
   type AnthropicJsonSchema,
   type AnthropicOutputTask,
-  type LLMImageAttachment,
+  type LLMPrompt,
   type LLMLogSession,
   type LLMSettings,
 } from '../services/llm';
 import { assignmentArtifactsForStudent } from '../services/assignmentArtifacts';
 import { parseFirstJson } from '../services/json';
-import { prepareArtifactPromptContents, type ArtifactRow } from '../services/artifactPrompt';
+import { prepareStudentPrompt, type ArtifactRow } from '../services/artifactPrompt';
 
 const router = Router();
 const SUBJECT_COMPREHENSIVE_DOMAIN = '__SUBJECT_COMPREHENSIVE__';
@@ -577,13 +577,6 @@ function anthropicTaskForGeneration(contentType: GenerationContentType, domain: 
   return 'recordsComments';
 }
 
-function appendTaskInstruction(
-  parts: string[],
-  taskInstruction: string,
-) {
-  parts.push(taskInstruction);
-}
-
 function buildDefaultScoringContent(criteria: EvalCriterion[]): string {
   const content: Record<string, string | number> = {};
   let base = 0;
@@ -600,9 +593,7 @@ function buildDefaultScoringContent(criteria: EvalCriterion[]): string {
 
 interface PreparedGeneration {
   studentId: number;
-  prompt: string;
-  cachePrefix?: string;
-  attachments: LLMImageAttachment[];
+  prompt: LLMPrompt;
   evalCriteria: EvalCriterion[];
   commentsCriteria: CommentsCriterion[];
   defaultContent?: string;
@@ -707,7 +698,7 @@ async function prepareGenerationForStudent(params: {
   const criteriaSet = criteriaSetId
     ? await queryOne<{ mode: string }>('SELECT * FROM criteria_sets WHERE id=?', [criteriaSetId])
     : { mode: contentType === 'comments' ? '세특' : '평가' };
-  if (!criteriaSet) return { studentId: student.id, prompt: '', attachments: [], evalCriteria, commentsCriteria, error: '기준 없음' };
+  if (!criteriaSet) return { studentId: student.id, prompt: '', evalCriteria, commentsCriteria, error: '기준 없음' };
 
   const evaluationType = await getDomainEvaluationType(classContext, domain);
   const roleType = contentType === 'scoring'
@@ -717,13 +708,11 @@ async function prepareGenerationForStudent(params: {
       : 'comments';
   const parts: string[] = [generationRolePrompt(roleType, classContext, domain, evaluationType), '---'];
   const studentSpecificParts: string[] = [];
-  let cachePrefix: string | undefined;
 
   if (criteriaSet.mode === '세특') {
     if (domain === '__SUBJECT_COMPREHENSIVE__') {
       const comprehensive = await appendComprehensiveCommentsBlocks(parts, studentSpecificParts, student.id, classContext);
-      if (!comprehensive.ok) return { studentId: student.id, prompt: '', attachments: [], evalCriteria, commentsCriteria, error: comprehensive.error };
-      cachePrefix = parts.length > 0 ? parts.join('\n\n') : undefined;
+      if (!comprehensive.ok) return { studentId: student.id, prompt: '', evalCriteria, commentsCriteria, error: comprehensive.error };
     } else {
       commentsCriteria = await getDomainCommentsCriteria(classContext, domain);
       const hasRecordCriterion = appendRecordCriteriaBlocks(parts, commentsCriteria);
@@ -741,34 +730,19 @@ async function prepareGenerationForStudent(params: {
           studentSpecificParts.push(`[학생별 채점 영역 및 획득 점수]\n${llmItems.map((item) => `- ${item.name}: 배점 ${item.score}점 / 획득 ${scoringData[item.name] ?? '미채점'}점`).join('\n')}\n---`);
         }
       }
-      if (!hasRecordCriterion) return { studentId: student.id, prompt: '', attachments: [], evalCriteria, commentsCriteria, error: '기록 기준 없음' };
+      if (!hasRecordCriterion) return { studentId: student.id, prompt: '', evalCriteria, commentsCriteria, error: '기록 기준 없음' };
     }
   } else {
     evalCriteria = await getDomainEvalCriteria(classContext, domain);
-    if (!evalCriteria.length) return { studentId: student.id, prompt: '', attachments: [], evalCriteria, commentsCriteria, error: '채점 기준 없음' };
+    if (!evalCriteria.length) return { studentId: student.id, prompt: '', evalCriteria, commentsCriteria, error: '채점 기준 없음' };
     appendScoringCriteriaBlocks(parts, evalCriteria);
   }
 
-  if (!cachePrefix) cachePrefix = parts.length > 0 ? parts.join('\n\n') : undefined;
-  parts.push(...studentSpecificParts);
-  const artifactPreparation = await prepareArtifactPromptContents(parts, artifacts, settings);
-  if (!artifactPreparation.ok) {
-    return {
-      studentId: student.id,
-      prompt: '',
-      attachments: [],
-      evalCriteria,
-      commentsCriteria,
-      error: artifactPreparation.error,
-    };
+  if (artifacts.length === 0 && contentType === 'scoring') {
+    return { studentId: student.id, prompt: '', evalCriteria, commentsCriteria, defaultContent: buildDefaultScoringContent(evalCriteria) };
   }
-  const { hasContent, attachments } = artifactPreparation;
-
-  if (!hasContent && artifacts.length === 0 && contentType === 'scoring') {
-    return { studentId: student.id, prompt: '', attachments, evalCriteria, commentsCriteria, defaultContent: buildDefaultScoringContent(evalCriteria) };
-  }
-  if (!hasContent && artifacts.length === 0 && contentType === 'comments' && domain !== '__SUBJECT_COMPREHENSIVE__') {
-    return { studentId: student.id, prompt: '', attachments, evalCriteria, commentsCriteria, error: '산출물 없음' };
+  if (artifacts.length === 0 && contentType === 'comments' && domain !== '__SUBJECT_COMPREHENSIVE__') {
+    return { studentId: student.id, prompt: '', evalCriteria, commentsCriteria, error: '산출물 없음' };
   }
 
   const taskInstruction = criteriaSet.mode === '세특'
@@ -776,9 +750,7 @@ async function prepareGenerationForStudent(params: {
       ? '[세특 기준]에 따라 학생의 과목별 세부능력 및 특기사항을 작성해주세요.'
       : '[기록 기준]에 따라 각 항목에 대응하는 활동 기록을 작성해주세요.'
     : '[채점 기준]에 따라 각 항목의 판단 근거(reason)를 먼저 작성한 뒤 그 근거에 따른 최종 점수(score)를 마지막에 결정해주세요.';
-  appendTaskInstruction(parts, taskInstruction);
-
-  return { studentId: student.id, prompt: parts.join('\n\n'), cachePrefix, attachments, evalCriteria, commentsCriteria };
+  return prepareRecordPrompt(student.id, parts, studentSpecificParts, artifacts, settings, taskInstruction, evalCriteria, commentsCriteria);
 }
 
 async function prepareCombinedGenerationForStudent(params: {
@@ -797,37 +769,34 @@ async function prepareCombinedGenerationForStudent(params: {
     '---',
   ];
 
-  if (!evalCriteria.length) return { studentId: student.id, prompt: '', attachments: [], evalCriteria, commentsCriteria, error: '채점 기준 없음' };
+  if (!evalCriteria.length) return { studentId: student.id, prompt: '', evalCriteria, commentsCriteria, error: '채점 기준 없음' };
   const hasRecordCriterion = structuredRecordCriteria(commentsCriteria).hasRecordCriterion;
-  if (!hasRecordCriterion) return { studentId: student.id, prompt: '', attachments: [], evalCriteria, commentsCriteria, error: '기록 기준 없음' };
+  if (!hasRecordCriterion) return { studentId: student.id, prompt: '', evalCriteria, commentsCriteria, error: '기록 기준 없음' };
 
   appendScoringCriteriaBlocks(parts, evalCriteria);
   appendRecordCriteriaBlocks(parts, commentsCriteria);
 
-  const cachePrefix = parts.join('\n\n');
-
   const artifacts = await assignmentArtifactsForStudent(student.id, domain) as ArtifactRow[];
-  const artifactPreparation = await prepareArtifactPromptContents(parts, artifacts, settings);
-  if (!artifactPreparation.ok) {
-    return {
-      studentId: student.id,
-      prompt: '',
-      attachments: [],
-      evalCriteria,
-      commentsCriteria,
-      error: artifactPreparation.error,
-    };
-  }
-  const { hasContent, attachments } = artifactPreparation;
-  if (!hasContent && artifacts.length === 0) {
-    return { studentId: student.id, prompt: '', attachments, evalCriteria, commentsCriteria, defaultContent: buildDefaultScoringContent(evalCriteria), error: '산출물 없음' };
+  if (artifacts.length === 0) {
+    return { studentId: student.id, prompt: '', evalCriteria, commentsCriteria, defaultContent: buildDefaultScoringContent(evalCriteria), error: '산출물 없음' };
   }
 
-  appendTaskInstruction(
-    parts,
+  return prepareRecordPrompt(student.id, parts, [], artifacts, settings,
     '[채점 기준]과 [기록 기준]에 따라 각 채점 항목의 판단 근거(reason)를 먼저 작성한 뒤 그 근거에 따른 최종 점수(score)를 결정하고, 그 채점 결과를 바탕으로 각 항목의 활동 기록을 작성해주세요.',
-  );
-  return { studentId: student.id, prompt: parts.join('\n\n'), cachePrefix, attachments, evalCriteria, commentsCriteria };
+    evalCriteria, commentsCriteria);
+}
+
+async function prepareRecordPrompt(
+  studentId: number, systemParts: string[], studentParts: string[], submissions: ArtifactRow[],
+  settings: Pick<LLMSettings, 'artifactStripIntroBlocks' | 'pdfRedactionTopCm'>, task: string,
+  evalCriteria: EvalCriterion[], commentsCriteria: CommentsCriterion[],
+): Promise<PreparedGeneration> {
+  try {
+    const prompt = await prepareStudentPrompt({ systemParts, studentParts, submissions, settings, task });
+    return { studentId, prompt, evalCriteria, commentsCriteria };
+  } catch (error) {
+    return { studentId, prompt: '', evalCriteria, commentsCriteria, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 router.post('/generate', async (req: Request, res: Response) => {
@@ -855,7 +824,7 @@ router.post('/generate', async (req: Request, res: Response) => {
     const temperature = contentType === 'scoring'
       ? settings.temperatures.recordsScoring
       : settings.temperatures.recordsComments;
-    const result = await callLLM(prepared.prompt, settings, undefined, undefined, prepared.attachments, temperature, prepared.cachePrefix, schemaForGeneration(contentType, domain, prepared.evalCriteria, prepared.commentsCriteria), anthropicTaskForGeneration(contentType, domain));
+    const result = await callLLM(prepared.prompt, settings, undefined, undefined, [], temperature, undefined, schemaForGeneration(contentType, domain, prepared.evalCriteria, prepared.commentsCriteria), anthropicTaskForGeneration(contentType, domain));
     const envelope = buildEnvelopeContents(result, targetsForContentType(contentType, domain), prepared.evalCriteria, prepared.commentsCriteria);
     const storedContent = contentType === 'scoring'
       ? envelope.scoringContent
@@ -876,7 +845,7 @@ router.post('/generate-claude-batch', async (req: Request, res: Response) => {
   let streamStarted = false;
   try {
     const settings = await getLLMSettings();
-    if (settings.provider !== 'anthropic') return res.status(400).json({ error: 'Claude 공급자에서만 배치 요청을 사용할 수 있습니다.' });
+    if (settings.provider !== 'anthropic') return res.status(400).json({ error: '현재 선택한 AI 공급자는 배치 요청을 지원하지 않습니다.' });
 
     const students = studentIds?.length
       ? await queryAll<{ id: number; name: string }>(
@@ -927,9 +896,9 @@ router.post('/generate-claude-batch', async (req: Request, res: Response) => {
           params: buildAnthropicMessageParams(
             prepared.prompt,
             settings,
-            prepared.attachments,
+            [],
             temperature,
-            prepared.cachePrefix,
+            undefined,
             schemaForGeneration(contentType, domain, prepared.evalCriteria, prepared.commentsCriteria),
             anthropicTaskForGeneration(contentType, domain)
           ),
@@ -990,7 +959,7 @@ router.post('/spellcheck-claude-batch', async (req: Request, res: Response) => {
 
   try {
     const settings = await getLLMSettings();
-    if (settings.provider !== 'anthropic') return res.status(400).json({ error: 'Claude 공급자에서만 배치 요청을 사용할 수 있습니다.' });
+    if (settings.provider !== 'anthropic') return res.status(400).json({ error: '현재 선택한 AI 공급자는 배치 요청을 지원하지 않습니다.' });
 
     const itemByStudentId = new Map<number, string>(items.map(item => [item.studentId, item.text]));
     const studentIds = Array.from(itemByStudentId.keys());
@@ -1100,7 +1069,7 @@ router.get('/claude-batch-jobs', async (req: Request, res: Response) => {
         completed: 0,
         total: row.request_count || studentIds.length,
         errorCount: 0,
-        message: 'Claude 배치 결과 대기 중',
+        message: '배치 결과 대기 중',
         status: 'running',
         startedAt: row.created_at ? new Date(`${row.created_at}Z`).getTime() : Date.now(),
         mode: 'claude-batch',
@@ -1120,7 +1089,7 @@ router.post('/claude-batch-results', async (req: Request, res: Response) => {
 
   try {
     const settings = await getLLMSettings();
-    if (settings.provider !== 'anthropic') return res.status(400).json({ error: 'Claude 공급자에서만 결과 확인을 사용할 수 있습니다.' });
+    if (settings.provider !== 'anthropic') return res.status(400).json({ error: '현재 선택한 AI 공급자는 배치 결과 조회를 지원하지 않습니다.' });
 
     const updates: Array<{ studentId: number; contentType: 'scoring' | 'comments' | 'spellcheck' | 'activity'; domain: string; content?: string; error?: string; llmResult?: string }> = [];
     let inProgress = false;
@@ -1276,7 +1245,7 @@ router.post('/generate-batch', async (req: Request, res: Response) => {
           const resultText = await callLLM(prepared.prompt, settings, abortController.signal, {
             session: logSession || undefined,
             label: `학생 ${index + 1}/${students.length}`,
-          }, prepared.attachments, settings.temperatures.recordsComments, prepared.cachePrefix, schemaForGeneration('combined', domain, prepared.evalCriteria, prepared.commentsCriteria), anthropicTaskForGeneration('combined', domain));
+          }, [], settings.temperatures.recordsComments, undefined, schemaForGeneration('combined', domain, prepared.evalCriteria, prepared.commentsCriteria), anthropicTaskForGeneration('combined', domain));
           const combined = buildEnvelopeContents(resultText, { scoring: true, comments: true }, prepared.evalCriteria, prepared.commentsCriteria);
           completed++;
           sendEvent({ type: 'progress', studentId: student.id, name: student.name, contentType: 'scoring', domain, content: combined.scoringContent, completed, total: students.length });
@@ -1309,7 +1278,7 @@ router.post('/generate-batch', async (req: Request, res: Response) => {
           result = await callLLM(prepared.prompt, settings, abortController.signal, {
             session: logSession || undefined,
             label: `학생 ${index + 1}/${students.length}`,
-          }, prepared.attachments, temperature, prepared.cachePrefix, schemaForGeneration(contentType, domain, evalCriteria, commentsCriteria), anthropicTaskForGeneration(contentType, domain));
+          }, [], temperature, undefined, schemaForGeneration(contentType, domain, evalCriteria, commentsCriteria), anthropicTaskForGeneration(contentType, domain));
           if (cancelled) return;
           const envelope = buildEnvelopeContents(result, targetsForContentType(contentType, domain), evalCriteria, commentsCriteria);
           storedContent = contentType === 'scoring'

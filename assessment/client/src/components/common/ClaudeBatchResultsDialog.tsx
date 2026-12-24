@@ -18,7 +18,7 @@ function startedAtLabel(value: number) {
   return new Intl.DateTimeFormat('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
 }
 
-export function ClaudeBatchResultsDialog({ title = 'Claude 배치 결과', subtitle, jobs, kindLabel, domainLabel, onReceive, onClose }: {
+export function ClaudeBatchResultsDialog({ title = '배치 결과', subtitle, jobs, kindLabel, domainLabel, onReceive, onClose }: {
   title?: string;
   subtitle: string;
   jobs: ClaudeBatchResultJob[];
@@ -42,7 +42,7 @@ export function ClaudeBatchResultsDialog({ title = 'Claude 배치 결과', subti
         setReceivingId(job.id);
         try {
           const done = await onReceive(job.id);
-          if (!done && single) alert('Claude 배치가 아직 서버에서 진행 중입니다.');
+          if (!done && single) alert('배치가 아직 서버에서 진행 중입니다.');
         } catch {
           failed++;
         }

@@ -1,14 +1,17 @@
 import fs from 'fs';
 import { extractHwpxText } from './hwpx';
 import { imageFileToAttachment, pdfToRedactedJpegAttachments } from './visionArtifacts';
-import { artifactExecutionFiles, buildNotebookExecutionEvidence, buildPythonFileExecutionEvidence, buildTabularDataEvidence, type EvidenceArtifact } from './artifactEvidence';
+import { logOmittedImages, artifactExecutionFiles, buildNotebookExecutionEvidence, buildPythonFileExecutionEvidence, buildTabularDataEvidence, type EvidenceArtifact } from './artifactEvidence';
 import { resolveStoredPath } from './storage';
-import type { LLMImageAttachment, LLMSettings } from './llm';
+import type { LLMImageAttachment, LLMSettings, StructuredPrompt } from './llm';
 
 export interface ArtifactRow extends EvidenceArtifact {
   id: number;
   mime_type: string;
-  promptRole?: string;
+  promptHeader?: string;
+  referenceOnly?: boolean;
+  // Reference notebooks are prompt inputs only, never execution dependencies.
+  referenceNotebookText?: string;
 }
 
 type ArtifactPrivacySettings = Pick<LLMSettings, 'artifactStripIntroBlocks' | 'pdfRedactionTopCm'>;
@@ -120,7 +123,7 @@ function normalizeNotebookSource(source: unknown): string {
   return typeof source === 'string' ? source : '';
 }
 
-export function extractIpynbInputText(buffer: Buffer, options: { skipFirstMarkdownCell?: boolean } = {}): string {
+export function extractIpynbInputText(buffer: Buffer, options: { skipFirstMarkdownCell?: boolean; showEmptyCode?: boolean } = {}): string {
   const notebook = JSON.parse(decodeTextBuffer(buffer)) as {
     cells?: { cell_type?: string; source?: unknown }[];
   };
@@ -131,8 +134,12 @@ export function extractIpynbInputText(buffer: Buffer, options: { skipFirstMarkdo
     if (options.skipFirstMarkdownCell && index === 0 && cell.cell_type === 'markdown') {
       return;
     }
-    const source = normalizeNotebookSource(cell.source).trim();
-    if (!source) return;
+    const raw = normalizeNotebookSource(cell.source);
+    const source = options.showEmptyCode && cell.cell_type === 'code' ? raw : raw.trim();
+    if (!source.trim()) {
+      if (options.showEmptyCode && cell.cell_type === 'code') chunks.push(`[Code Cell ${index + 1}]\n(비어 있음)`);
+      return;
+    }
     if (cell.cell_type === 'markdown') {
       chunks.push(`[Markdown Cell ${index + 1}]\n${source}`);
     } else if (cell.cell_type === 'code') {
@@ -166,25 +173,43 @@ function stripLeadingCodeIntroBlock(code: string, ext: string): string {
   return code;
 }
 
+interface ArtifactContext {
+  dependencies: ArtifactRow[];
+  privacy: ArtifactPrivacyMapper;
+  image: (attachment: LLMImageAttachment, detail: string) => string;
+}
+
 export async function appendArtifactContents(
   parts: string[],
-  artifacts: ArtifactRow[],
+  entries: Array<ArtifactRow | string>,
   settings: ArtifactPrivacySettings,
   attachments: LLMImageAttachment[] = [],
+  context?: ArtifactContext,
 ): Promise<boolean> {
+  // Keep one privacy map and execution context across all prompt sections.
+  const artifacts = entries.filter((entry): entry is ArtifactRow => typeof entry !== 'string');
   let hasContent = false;
-  const privacyMapper = createArtifactPrivacyMapper(artifacts);
+  const privacyMapper = context?.privacy ?? createArtifactPrivacyMapper(artifacts);
   const introStripOptions = artifactIntroStripOptions(settings);
+  const executionArtifacts = (context?.dependencies ?? artifacts)
+    .filter(item => item.referenceNotebookText === undefined)
+    .map(item => ({ ...item, filepath: resolveStoredPath(item.filepath) }));
   const codeExts: Record<string, string> = {
     py: 'python', js: 'javascript', ts: 'typescript', jsx: 'javascript', tsx: 'typescript',
     c: 'c', cpp: 'cpp', h: 'c', java: 'java', html: 'html', css: 'css', sql: 'sql', json: 'json',
   };
 
-  for (const [index, artifact] of artifacts.entries()) {
+  let number = 0;
+  for (const artifact of entries) {
+    if (typeof artifact === 'string') {
+      parts.push(artifact);
+      continue;
+    }
+    number++;
     const ext = artifact.filename.split('.').pop()?.toLowerCase() || '';
     const filepath = resolveStoredPath(artifact.filepath);
     const resolvedArtifact = { ...artifact, filepath };
-    const promptLabel = `${artifact.promptRole || '산출물'} ${index + 1}: ${privacyMapper.artifactName(artifact)}`;
+    const promptLabel = artifact.promptHeader ?? `[산출물 ${number}: ${privacyMapper.artifactName(artifact)}]`;
     if (ext === 'hwpx') {
       try {
         const text = privacyMapper.sanitizeText(
@@ -196,42 +221,59 @@ export async function appendArtifactContents(
           const note = introStripOptions.skipFirstTableRow
             ? 'HWPX XML 텍스트 추출: 첫 표 행 제외'
             : 'HWPX XML 텍스트 추출';
-          parts.push(`[${promptLabel}]\n[${note}]\n${text}\n---`);
+          parts.push(`${promptLabel}\n[${note}]\n${text}\n---`);
           hasContent = true;
         }
       } catch { /* skip */ }
     } else if (ext === 'ipynb') {
       try {
         const text = privacyMapper.sanitizeText(
-          extractIpynbInputText(fs.readFileSync(filepath), {
+          artifact.referenceNotebookText ?? extractIpynbInputText(fs.readFileSync(filepath), {
             skipFirstMarkdownCell: introStripOptions.skipFirstMarkdownCell,
+            showEmptyCode: !!context,
           })
         );
         if (text) {
           const note = introStripOptions.skipFirstMarkdownCell
             ? 'Jupyter Notebook 입력 추출: 첫 마크다운 셀 및 실행 결과 제외'
             : 'Jupyter Notebook 입력 추출: 실행 결과 제외';
-          parts.push(`[${promptLabel}]\n[${note}]\n${text}\n---`);
+          parts.push(`${promptLabel}\n[${note}]\n${text}\n---`);
           hasContent = true;
         }
       } catch { /* skip */ }
+      if (artifact.referenceNotebookText !== undefined) continue;
       const evidence = await buildNotebookExecutionEvidence(
         resolvedArtifact,
-        artifacts.map((item) => ({ ...item, filepath: resolveStoredPath(item.filepath) })),
+        executionArtifacts,
         privacyMapper.artifactName(artifact),
-        { skipFirstMarkdownCell: introStripOptions.skipFirstMarkdownCell },
+        { skipFirstMarkdownCell: introStripOptions.skipFirstMarkdownCell, ...(context && { structured: true }) },
       );
-      const text = privacyMapper.sanitizeText(evidence.text);
+      let text: string;
+      if (context) {
+        logOmittedImages(promptLabel, evidence.omittedImages || []);
+        const images = new Map(evidence.attachments.map(image => [image.filename, image]));
+        text = evidence.text.split('\n').map(line => {
+          const marker = /^\[image output\] (\S+) 첨부$/.exec(line);
+          if (!marker) return privacyMapper.sanitizeText(line);
+          const image = images.get(marker[1]);
+          if (!image) return '';
+          images.delete(marker[1]);
+          return context.image(image, `Cell ${image.cell}, ${image.origin}`);
+        }).join('\n');
+      } else {
+        text = privacyMapper.sanitizeText(evidence.text);
+        attachments.push(...evidence.attachments);
+      }
       if (text) {
-        parts.push(`[${promptLabel}]\n${text}\n---`);
+        const executionLabel = artifact.promptHeader ? promptLabel.replace(/\]$/, ' 실행 결과]') : promptLabel;
+        parts.push(`${executionLabel}\n${text}\n---`);
         hasContent = true;
       }
-      attachments.push(...evidence.attachments);
     } else if (['csv', 'tsv', 'xlsx', 'xls'].includes(ext)) {
       try {
         const text = privacyMapper.sanitizeText(await buildTabularDataEvidence(resolvedArtifact));
         if (text) {
-          parts.push(`[${promptLabel}]\n${text}\n---`);
+          parts.push(`${promptLabel}\n${text}\n---`);
           hasContent = true;
         }
       } catch { /* skip */ }
@@ -245,15 +287,15 @@ export async function appendArtifactContents(
       } catch { /* skip */ }
       if (code !== null) {
         let executionText = '';
-        if (ext === 'py') {
+        if (ext === 'py' && !artifact.referenceOnly) {
           const evidence = await buildPythonFileExecutionEvidence(
             resolvedArtifact,
-            artifacts.map(item => ({ ...item, filepath: resolveStoredPath(item.filepath) })),
+            executionArtifacts,
             privacyMapper.artifactName(artifact),
           );
           executionText = `\n${privacyMapper.sanitizeText(evidence.text)}`;
         }
-        parts.push(`[${promptLabel}]\n\`\`\`${codeExts[ext]}\n${code}\n\`\`\`${executionText}\n---`);
+        parts.push(`${promptLabel}\n\`\`\`${codeExts[ext]}\n${code}\n\`\`\`${executionText}\n---`);
         hasContent = true;
       }
     } else if (artifact.mime_type === 'text/plain' || ext === 'txt') {
@@ -265,13 +307,19 @@ export async function appendArtifactContents(
           text = fs.readFileSync(filepath, 'utf16le');
         }
         text = privacyMapper.sanitizeText(text);
-        parts.push(`[${promptLabel}]\n${text}\n---`);
+        parts.push(`${promptLabel}\n${text}\n---`);
         hasContent = true;
       } catch { /* skip */ }
     } else if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
       try {
-        attachments.push(imageFileToAttachment(filepath, privacyMapper.artifactName(artifact), ext));
-        parts.push(`[${promptLabel}] (이미지 파일 첨부)\n---`);
+        const image = imageFileToAttachment(filepath, privacyMapper.artifactName(artifact), ext);
+        if (context) {
+          parts.push(`${promptLabel}\n${context.image(image, '이미지')}`);
+          hasContent = true;
+          continue;
+        }
+        attachments.push(image);
+        parts.push(`${promptLabel} (이미지 파일 첨부)\n---`);
         hasContent = true;
       } catch { /* skip */ }
     } else if (artifact.mime_type === 'application/pdf' || ext === 'pdf') {
@@ -282,8 +330,13 @@ export async function appendArtifactContents(
           privacyMapper.artifactName(artifact),
           topHeightCm,
         );
+        if (context) {
+          parts.push([promptLabel, ...pdfAttachments.map((image, i) => context.image(image, `PDF ${i + 1}쪽`))].join('\n'));
+          hasContent ||= pdfAttachments.length > 0;
+          continue;
+        }
         attachments.push(...pdfAttachments);
-        parts.push(`[${promptLabel}] (원본 PDF를 LLM 입력용 이미지 ${pdfAttachments.length}쪽으로 변환해 첨부${topHeightCm > 0 ? `, 첫 페이지 상단 ${topHeightCm}cm 제거` : ''})\n---`);
+        parts.push(`${promptLabel} (원본 PDF를 LLM 입력용 이미지 ${pdfAttachments.length}쪽으로 변환해 첨부${topHeightCm > 0 ? `, 첫 페이지 상단 ${topHeightCm}cm 제거` : ''})\n---`);
         if (pdfAttachments.length > 0) hasContent = true;
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
@@ -293,6 +346,60 @@ export async function appendArtifactContents(
   }
 
   return hasContent;
+}
+
+export const ACTIVITY_REQUEST = '위 학생 산출물을 보고, 작성 지침과 기준에 따라 [수업 자료]에 있는 활동의 기록을 작성하세요.';
+
+export async function prepareStudentPrompt({
+  systemParts, materials = [], submissions, settings, studentParts = [], task, sanitize = text => text,
+}: {
+  systemParts: string[];
+  materials?: Array<ArtifactRow | string>;
+  submissions: ArtifactRow[];
+  settings: ArtifactPrivacySettings;
+  studentParts?: string[];
+  task: string;
+  sanitize?: (value: string) => string;
+}): Promise<StructuredPrompt> {
+  const parts = [...systemParts];
+  const originals = materials.filter((entry): entry is ArtifactRow => typeof entry !== 'string');
+  const user: StructuredPrompt['user'] = [];
+  let imageIndex = 0;
+  const render = async (entries: Array<ArtifactRow | string>, dependencies: ArtifactRow[], privacy: ArtifactPrivacyMapper, student: boolean) => {
+    for (const entry of entries) {
+      if (typeof entry === 'string') { parts.push(entry); continue; }
+      const body: string[] = [];
+      const images: StructuredPrompt['user'] = [];
+      const label = entry.promptHeader?.split('\n')[0].slice(1, -1) ?? '수업 자료';
+      await appendArtifactContents(body, [entry], settings, [], {
+        dependencies, privacy,
+        image(image, detail) {
+          const ext = image.mimeType === 'image/jpeg' ? 'jpg' : image.mimeType.split('/')[1];
+          const filename = `file_${String(++imageIndex).padStart(3, '0')}.${ext}`;
+          images.push(`${filename} (${label}, ${detail})`, { filename, mimeType: image.mimeType, data: image.data });
+          return `[image output] ${filename} 첨부`;
+        },
+      });
+      const text = body.join('\n\n---\n\n') || `${entry.promptHeader}\n(내용 없음)`;
+      // Keep generated marker names independent of student-ID redaction.
+      if (student) {
+        const sanitized = text.split(/(\[image output\] file_\d+\.\w+ 첨부)/g)
+          .map((part, index) => index % 2 ? part : sanitize(part)).join('');
+        user.push(sanitized);
+      } else parts.push(text);
+      // Binary blocks are user content, including images referenced by lesson materials.
+      user.push(...images);
+    }
+  };
+  await render(materials, originals, createArtifactPrivacyMapper(originals), false);
+  const system = parts.join(materials.length ? '\n\n---\n\n' : '\n\n');
+  user.push(...studentParts);
+  if (submissions.length) user.push('[학생 산출물 전체]');
+  const dependencies = [...originals, ...submissions];
+  const numbered = submissions.map((file, index) => ({ ...file, promptHeader: `[학생 산출물 ${index + 1}]` }));
+  await render(numbered, dependencies, createArtifactPrivacyMapper(dependencies), true);
+  user.push(task);
+  return { system, user };
 }
 
 export type ArtifactPromptPreparation =
@@ -306,12 +413,12 @@ export type ArtifactPromptPreparation =
  */
 export async function prepareArtifactPromptContents(
   parts: string[],
-  artifacts: ArtifactRow[],
+  entries: Array<ArtifactRow | string>,
   settings: ArtifactPrivacySettings,
 ): Promise<ArtifactPromptPreparation> {
   const attachments: LLMImageAttachment[] = [];
   try {
-    const hasContent = await appendArtifactContents(parts, artifacts, settings, attachments);
+    const hasContent = await appendArtifactContents(parts, entries, settings, attachments);
     return { ok: true, hasContent, attachments };
   } catch (error) {
     return {

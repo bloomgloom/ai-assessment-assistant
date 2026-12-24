@@ -309,11 +309,6 @@ export interface AcademicSubjectScope {
 export const lessonPlansApi = {
   getSubjects: () => api.get('/lesson-plans/subjects', { params: { t: Date.now() } }),
   getSettings: (scope: AcademicSubjectScope) => api.get(`/lesson-plans/settings/${encodeURIComponent(scope.subject)}`, { params: scope }),
-  getArtifactSourceFolder: (scope: AcademicSubjectScope) => api.get(`/lesson-plans/artifact-source-folder/${encodeURIComponent(scope.subject)}`, { params: scope }),
-  setArtifactSourceFolder: (scope: AcademicSubjectScope, folderPath: string) =>
-    api.put(`/lesson-plans/artifact-source-folder/${encodeURIComponent(scope.subject)}`, { ...scope, folderPath }),
-  clearArtifactSourceFolder: (scope: AcademicSubjectScope) =>
-    api.delete(`/lesson-plans/artifact-source-folder/${encodeURIComponent(scope.subject)}`, { params: scope }),
   saveSettings: (scope: AcademicSubjectScope, settings: Record<string, unknown>) =>
     api.put(`/lesson-plans/settings/${encodeURIComponent(scope.subject)}`, { ...scope, ...settings }),
   getPlans: (scope: AcademicSubjectScope) => api.get(`/lesson-plans/plans/${encodeURIComponent(scope.subject)}`, { params: scope }),

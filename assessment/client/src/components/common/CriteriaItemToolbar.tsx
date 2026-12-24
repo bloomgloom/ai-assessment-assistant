@@ -8,7 +8,7 @@ interface CriteriaItemToolbarProps {
   generateDisabled?: boolean;
   showGenerate?: boolean;
   onGenerate: () => void;
-  onAdd: () => void;
+  onAdd?: () => void;
 }
 
 export function CriteriaItemToolbar({
@@ -34,7 +34,7 @@ export function CriteriaItemToolbar({
         >
           {generating ? <><Loader2 size={12} className="animate-spin" /> 생성 중...</> : <>✨ {generateLabel}</>}
         </button>
-        <button className="btn-secondary text-xs px-2 py-1" onClick={onAdd}>
+        <button className="btn-secondary text-xs px-2 py-1 disabled:cursor-not-allowed disabled:opacity-40" disabled={!onAdd} onClick={onAdd}>
           <Plus size={12} /> {addLabel}
         </button>
       </div>

@@ -6,7 +6,7 @@ import { StableTextarea } from '../../components/common/StableTextarea';
 import { assignmentConfigsApi } from '../../lib/api';
 import { downloadUrl, filesToInputChangeEvent, hasDesktopFileDialogs, openFiles, saveBlob } from '../../lib/desktopFiles';
 import { openArtifactPreview } from '../../lib/artifactPreview';
-import { CriteriaEditorPanel as DomainCriteriaPanel, CriteriaEditorPromptView as DomainCriteriaPromptView, CriteriaEditorSplit as DomainCriteriaSplit } from '../../components/common/CriteriaEditorPanel';
+import { CommonCriteriaCard, CriteriaEditorPanel as DomainCriteriaPanel, CriteriaEditorPromptView as DomainCriteriaPromptView, CriteriaEditorSplit as DomainCriteriaSplit } from '../../components/common/CriteriaEditorPanel';
 import LessonPlansPage, { LessonTab } from '../../pages/LessonPlansPage';
 import { AiChatMessage, AssignmentClassSnapshot, AssignmentConfig, AssignmentResource, AssignmentRunDetail, AssignmentRunStudent, AssignmentRunSubmission, AssignmentRunSummary, EvalItem, CommentsItem, StandardRef, SubjectItem } from './types';
 import { DomainTab } from './constants';
@@ -381,7 +381,7 @@ export function DomainContent({
     }
   };
 
-  const startItemDrag = (kind: 'scoring' | 'records', index: number, event: DragEvent<HTMLDivElement>) => {
+  const startItemDrag = (kind: 'scoring' | 'records', index: number, event: DragEvent<HTMLButtonElement>) => {
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', `${kind}:${index}`);
     setDraggedItem({ kind, index });
@@ -463,7 +463,6 @@ export function DomainContent({
               </p>
             ) : (
               {
-                label: '성취 기준 항목 자동 생성',
                 placeholder: "예: 이 영역의 핵심 성취기준 2~3개를 골라줘",
                 messages: domainAiChats.standards,
                 draft: domainAiDrafts.standards,
@@ -477,7 +476,7 @@ export function DomainContent({
               }
             )}
             items={{
-              title: '성취 기준 항목',
+              title: '항목',
               addLabel: '항목 추가',
               onAdd: addStandardRef,
               empty: standardRefs.length === 0 && achievementStandards.length > 0 && (
@@ -510,7 +509,7 @@ export function DomainContent({
                         </select>
                         <button
                           type="button"
-                          aria-label="성취 기준 항목 삭제"
+                          aria-label="항목 삭제"
                           className="shrink-0 rounded p-1.5 text-red-600 hover:bg-red-50"
                           onClick={() => removeStandardRef(idx)}
                         >
@@ -559,7 +558,7 @@ export function DomainContent({
                   </div>
                   <StableTextarea
                     className="textarea min-h-[86px] w-full resize-y bg-white text-sm leading-relaxed"
-                    placeholder="공통 채점 기준 내용"
+                    placeholder="공통 내용"
                     value={formulaItem.rubric}
                     onChange={e => updateEvalItem(formulaIdx, 'rubric', e.target.value)}
                   />
@@ -567,7 +566,6 @@ export function DomainContent({
               );
             })()}
             prompt={{
-              label: '채점 기준 항목 자동 생성',
               placeholder: '예: 코드 기반 수행평가, 4단계 루브릭으로',
               messages: domainAiChats.scoring,
               draft: domainAiDrafts.scoring,
@@ -580,7 +578,7 @@ export function DomainContent({
               disabled: !aiEnabled,
             }}
             items={{
-              title: '채점 기준 항목',
+              title: '항목',
               addLabel: '항목 추가',
               generating: generatingEval,
               onAdd: addEvalItem,
@@ -609,10 +607,9 @@ export function DomainContent({
                       setDragOverItem({ kind: 'scoring', index: idx });
                     }}
                     onDrop={(event) => dropItem('scoring', idx, event)}
-                    titlePlaceholder="채점 항목명 (예: 코드 완성도)"
-                    instructionPlaceholder="채점 기준 내용 생성을 위한 지시사항을 입력하세요. (예: 코드 완성도 기준으로 4단계로 나눠줘)"
+                    titlePlaceholder="예: 코드 완성도"
+                    instructionPlaceholder="내용 생성을 위한 지시사항을 입력하세요. (예: 코드 완성도 기준으로 4단계로 나눠줘)"
                     resultPlaceholder="루브릭 내용 (예: A(10점): 코드가 완벽히 동작하고 예외 처리가 됨, B(8점): ...)"
-                    resultLabel="채점 기준 내용"
                     onCheckedChange={(checked) => {
                       const next = new Set(evalChecked);
                       if (checked) next.add(idx); else next.delete(idx);
@@ -645,21 +642,14 @@ export function DomainContent({
               if (commonIdx < 0) return null;
               const commonItem = commentsItems[commonIdx];
               return (
-                <div className="criteria-common-card space-y-3 rounded-lg border p-4">
-                  <div className="flex min-h-9 items-center">
-                    <div className="criteria-common-title text-sm font-semibold">공통</div>
-                  </div>
-                  <StableTextarea
-                    className="textarea min-h-[96px] w-full resize-y bg-white text-sm leading-relaxed"
-                    placeholder="모든 기록 기준에 공통으로 적용할 내용"
-                    value={commonItem.prompt}
-                    onChange={e => updateCommentsItem(commonIdx, 'prompt', e.target.value)}
-                  />
-                </div>
+                <CommonCriteriaCard
+                  placeholder="모든 기록 기준에 공통으로 적용할 내용"
+                  value={commonItem.prompt}
+                  onChange={value => updateCommentsItem(commonIdx, 'prompt', value)}
+                />
               );
             })()}
             prompt={{
-              label: '기록 기준 항목 자동 생성',
               placeholder: '예: 보고서와 코드를 각각 기록하는 항목으로 구성',
               messages: domainAiChats.records,
               draft: domainAiDrafts.records,
@@ -672,7 +662,7 @@ export function DomainContent({
               disabled: !aiEnabled,
             }}
             items={{
-              title: '기록 기준 항목',
+              title: '항목',
               addLabel: '항목 추가',
               generating: generatingComments,
               onAdd: addDomainCommentsItem,
@@ -700,10 +690,9 @@ export function DomainContent({
                       setDragOverItem({ kind: 'records', index: idx });
                     }}
                     onDrop={(event) => dropItem('records', idx, event)}
-                    titlePlaceholder="항목 이름 (예: 자료수집 및 분석)"
-                    instructionPlaceholder="기록 기준 내용 생성을 위한 지시사항을 입력하세요. (예: 학생의 탐구 과정 중심으로 작성 기준 생성)"
+                    titlePlaceholder="예: 자료수집 및 분석"
+                    instructionPlaceholder="내용 생성을 위한 지시사항을 입력하세요. (예: 학생의 탐구 과정 중심으로 작성 기준 생성)"
                     resultPlaceholder="이 항목의 기록 작성 기준 (예: 학생이 제출한 산출물을 분석하여 성취수준을 평가하고...)"
-                    resultLabel="기록 기준 내용"
                     onCheckedChange={(checked) => {
                       const next = new Set(commentsChecked);
                       if (checked) next.add(idx); else next.delete(idx);
@@ -735,7 +724,6 @@ export function DomainContent({
                 prompt={{
                   label: '세특 기준 생성',
                   placeholder: '예: 학생의 탐구 과정과 성장, 과목 역량이 구체적으로 드러나게 작성해줘',
-                  generateLabel: '세특 생성',
                   messages: subjectCommentsChat,
                   draft: subjectCommentsDraft,
                   onDraftChange: setSubjectCommentsDraft,

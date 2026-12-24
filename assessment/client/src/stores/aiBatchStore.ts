@@ -171,9 +171,9 @@ async function submitClaudeBatch(
   await readGenerationEvents(response, event => {
     if (event.type === 'preparing') onPreparing(event);
     else if (event.type === 'submitted') submitted = event;
-    else if (event.type === 'fatal') throw new Error(event.error || 'Claude 배치 요청 준비에 실패했습니다.');
+    else if (event.type === 'fatal') throw new Error(event.error || '배치 요청 준비에 실패했습니다.');
   });
-  if (!submitted) throw new Error('Claude 배치 제출 결과를 받지 못했습니다.');
+  if (!submitted) throw new Error('배치 제출 결과를 받지 못했습니다.');
   return submitted;
 }
 
@@ -510,7 +510,7 @@ export const useAiBatchStore = create<AiBatchState>((set, get) => ({
         submitted++;
         set(state => ({ claudeBatchJobs: state.claudeBatchJobs.map(job => job.id === pendingJobId ? {
           ...pendingJob, id: batchId, completed: immediate.length, errorCount: errors,
-          providerBatchIds: [batchId], message: `[${displayDomainName(domain)}] Claude 배치 제출 완료`,
+          providerBatchIds: [batchId], message: `[${displayDomainName(domain)}] 배치 제출 완료`,
         } : job) }));
       } catch (error) {
         set(state => ({ claudeBatchJobs: state.claudeBatchJobs.filter(job => job.id !== pendingJobId) }));
@@ -576,7 +576,7 @@ export const useAiBatchStore = create<AiBatchState>((set, get) => ({
             ...pendingJob,
             completed: immediate.length,
             errorCount: errors,
-            message: `[${displayDomainName(domain)}] Claude 배치 제출 완료`,
+            message: `[${displayDomainName(domain)}] 배치 제출 완료`,
             providerBatchIds: [batchId],
           };
           submitted++;
@@ -614,7 +614,7 @@ export const useAiBatchStore = create<AiBatchState>((set, get) => ({
       completed: 0,
       total: items.length,
       errorCount: 0,
-      message: '[세특] Claude 교정 배치 요청 중...',
+      message: '[세특] 교정 배치 요청 중...',
       status: 'running',
       startedAt: Date.now(),
       mode: 'claude-batch',
@@ -635,7 +635,7 @@ export const useAiBatchStore = create<AiBatchState>((set, get) => ({
       set((state) => ({
         claudeBatchJobs: state.claudeBatchJobs.map((job) => job.id === pendingJobId ? {
           ...pendingJob,
-          message: '[세특] Claude 교정 배치 제출 완료',
+          message: '[세특] 교정 배치 제출 완료',
           providerBatchIds: [batchId],
         } : job),
       }));
@@ -653,7 +653,7 @@ export const useAiBatchStore = create<AiBatchState>((set, get) => ({
     if (!job || job.mode !== 'claude-batch' || !job.providerBatchIds?.length) return false;
     set((state) => ({
       claudeBatchJobs: state.claudeBatchJobs.map((item) => item.id === job.id
-        ? { ...item, message: 'Claude 배치 결과 확인 중...' }
+        ? { ...item, message: '배치 결과 확인 중...' }
         : item
       ),
     }));
@@ -669,7 +669,7 @@ export const useAiBatchStore = create<AiBatchState>((set, get) => ({
             ...item,
             completed: Math.max(item.completed, updates.length),
             errorCount: item.errorCount + errors,
-            message: 'Claude 배치가 아직 진행 중입니다.',
+            message: '배치가 아직 진행 중입니다.',
           } : item),
         }));
         return false;

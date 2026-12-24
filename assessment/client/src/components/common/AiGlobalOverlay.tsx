@@ -46,7 +46,7 @@ export function AiGlobalOverlay() {
       .join(', ');
     return (
       <AiProgressOverlay
-        title={<span className="flex items-center gap-2">Claude 배치 요청 준비 중{pendingClaudeRequest.total > 0 && <span className="text-sm font-medium tabular-nums text-gray-500">({pendingClaudeRequest.completed}/{pendingClaudeRequest.total})</span>}</span>}
+        title={<span className="flex items-center gap-2">배치 요청 준비 중{pendingClaudeRequest.total > 0 && <span className="text-sm font-medium tabular-nums text-gray-500">({pendingClaudeRequest.completed}/{pendingClaudeRequest.total})</span>}</span>}
         message={requestLabel}
         detail={pendingClaudeRequest.classLabel}
         progress={pendingClaudeRequest.total > 0 ? (pendingClaudeRequest.completed / pendingClaudeRequest.total) * 100 : undefined}

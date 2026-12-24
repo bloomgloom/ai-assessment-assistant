@@ -5,13 +5,13 @@ import { StableTextarea } from './StableTextarea';
 
 export interface CriteriaEditorChatMessage { role: 'user' | 'assistant'; content: string }
 interface CriteriaEditorPromptConfig {
-  label: string; placeholder: string; generateLabel?: string; messages: CriteriaEditorChatMessage[];
+  label?: string; placeholder: string; messages: CriteriaEditorChatMessage[];
   draft: string; generating?: boolean; chatting?: boolean; disabled?: boolean;
   onDraftChange: (value: string) => void; onSend: () => void; onGenerate: () => void; onClearChat: () => void;
 }
 interface CriteriaEditorItemsConfig {
   title: string; addLabel: string; empty?: ReactNode; children: ReactNode; generating?: boolean;
-  generateDisabled?: boolean; onGenerate?: () => void; onAdd: () => void;
+  generateDisabled?: boolean; onGenerate?: () => void; onAdd?: () => void;
 }
 interface CriteriaEditorPanelProps { top?: ReactNode; prompt: ReactNode | CriteriaEditorPromptConfig; items: CriteriaEditorItemsConfig }
 interface CriteriaEditorSplitProps { left: ReactNode; right: ReactNode }
@@ -19,6 +19,25 @@ interface CriteriaEditorSplitProps { left: ReactNode; right: ReactNode }
 const SPLITTER_WIDTH = 16;
 const MIN_PANE_WIDTH = 240;
 const DEFAULT_LEFT_RATIO = 40;
+
+export function CommonCriteriaCard({ value, onChange, placeholder, fillHeight = false }: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  fillHeight?: boolean;
+}) {
+  return (
+    <label className={`criteria-common-card rounded-lg border p-4 ${fillHeight ? 'flex h-full min-h-[420px] flex-col' : 'block space-y-3'}`}>
+      <span className="criteria-common-title flex min-h-9 items-center text-sm font-semibold">공통</span>
+      <StableTextarea
+        className={`textarea w-full resize-y bg-white text-sm leading-relaxed ${fillHeight ? 'mt-3 min-h-0 flex-1' : 'min-h-[96px]'}`}
+        value={value}
+        onChange={event => onChange(event.target.value)}
+        placeholder={placeholder}
+      />
+    </label>
+  );
+}
 
 export function CriteriaEditorSplit({ left, right }: CriteriaEditorSplitProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -64,14 +83,14 @@ export function CriteriaEditorSplit({ left, right }: CriteriaEditorSplitProps) {
 }
 
 function isPromptConfig(prompt: ReactNode | CriteriaEditorPromptConfig): prompt is CriteriaEditorPromptConfig {
-  return !!prompt && typeof prompt === 'object' && 'label' in prompt && 'onGenerate' in prompt;
+  return !!prompt && typeof prompt === 'object' && 'placeholder' in prompt && 'onGenerate' in prompt;
 }
 
 export function CriteriaEditorPromptView({ prompt }: { prompt: ReactNode | CriteriaEditorPromptConfig }) {
   if (!isPromptConfig(prompt)) return <>{prompt}</>;
   return <div className="flex h-full min-h-[420px] flex-col rounded-lg border border-gray-200 bg-white">
     <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-3">
-      <h3 className="text-sm font-semibold text-gray-800">{prompt.label}</h3>
+      <h3 className="text-sm font-semibold text-gray-800">{prompt.label ?? '항목 생성'}</h3>
       <button className="rounded p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-40" onClick={prompt.onClearChat} disabled={prompt.disabled || prompt.chatting || prompt.generating || (prompt.messages.length === 0 && !prompt.draft.trim())} title="채팅 삭제" aria-label="채팅 삭제"><Trash2 size={14} /></button>
     </div>
     <div className="min-h-0 flex-1 space-y-3 overflow-auto p-4">
@@ -82,7 +101,7 @@ export function CriteriaEditorPromptView({ prompt }: { prompt: ReactNode | Crite
         <StableTextarea className="textarea min-h-[72px] flex-1 resize-y text-sm leading-relaxed" placeholder={prompt.placeholder} value={prompt.draft} onChange={event => prompt.onDraftChange(event.target.value)} disabled={prompt.disabled || prompt.chatting || prompt.generating} />
         <button className="btn-secondary self-stretch px-3" onClick={prompt.onSend} disabled={prompt.disabled || prompt.chatting || prompt.generating || !prompt.draft.trim()} title="입력" aria-label="입력">{prompt.chatting ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}</button>
       </div>
-      <button className="btn-rainbow mt-2 flex w-full items-center justify-center gap-1.5 py-2 text-xs" onClick={prompt.onGenerate} disabled={prompt.disabled || prompt.chatting || prompt.generating}>{prompt.generating ? <><Loader2 size={12} className="animate-spin" /> 생성 중...</> : <>{prompt.generateLabel || '항목 생성'}</>}</button>
+      <button className="btn-rainbow mt-2 flex w-full items-center justify-center gap-1.5 py-2 text-xs" onClick={prompt.onGenerate} disabled={prompt.disabled || prompt.chatting || prompt.generating}>{prompt.generating ? <><Loader2 size={12} className="animate-spin" /> 생성 중...</> : '생성'}</button>
     </div>
   </div>;
 }

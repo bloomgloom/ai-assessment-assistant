@@ -1,20 +1,21 @@
 import ExcelJS from 'exceljs';
-import { ACTIVITY_KINDS, normalizeActivityKind, type ActivityKind } from './activityRules';
+import { lessonValue, nextActivityLessonNo, type ActivityLessons, PLAN_HEADERS, SOURCE_FIELDS, sourceFields, type PlanSources } from './activityRules';
 
-export interface LessonPlanRow {
+export interface LessonPlanRow extends PlanSources {
   id: string;
   lessonNo: number;
   progress: string;
   content: string;
-  memo: string;
-  kind: ActivityKind;
-  sourceFiles: string;
   prompt: string;
+}
+
+export function planValues(row: LessonPlanRow) {
+  return [row.lessonNo, row.progress, row.content, row.prompt, ...SOURCE_FIELDS.map(field => row[field])];
 }
 
 export interface ExcelActivityDate {
   date: string;
-  lessonNo: number;
+  lessonNo: ActivityLessons;
   progress: string;
   journal: string;
   observations: Array<{ classNum: number; seatNum: number; absent: boolean; note: string }>;
@@ -29,7 +30,7 @@ export interface JournalStudent {
 
 export interface JournalDate {
   date: string;
-  lessonNo: number;
+  lessonNo: ActivityLessons;
   progress: string;
   journal: string;
   observations: Map<number, { isAbsent: boolean; note: string }>;
@@ -51,6 +52,7 @@ function text(cell: ExcelJS.Cell): string {
   const value = cellResult(cell);
   if (value == null) return '';
   if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object') return cell.text.trim();
   return String(value).trim();
 }
 
@@ -105,25 +107,22 @@ export class WorkbookGateway {
     if (!sheet) throw new Error('엑셀에서 "진도" 시트를 찾을 수 없습니다.');
     const headerMap = new Map<string, number>();
     sheet.getRow(1).eachCell((cell, column) => headerMap.set(text(cell), column));
-    const required = ['차시', '진도', '내용', '메모', '종류', '산출물', '프롬프트'];
-    for (const header of required) if (!headerMap.has(header)) throw new Error(`진도 시트에 "${header}" 머리글이 없습니다.`);
+    for (const header of PLAN_HEADERS) if (!headerMap.has(header)) throw new Error(`진도 시트에 "${header}" 머리글이 없습니다.`);
     const rows: LessonPlanRow[] = [];
     for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber += 1) {
       const row = sheet.getRow(rowNumber);
-      const lessonNo = Math.trunc(number(row.getCell(headerMap.get('차시')!)));
+      const cell = row.getCell(headerMap.get('차시')!);
+      const lessonNo = /^ROW\(\)\s*-\s*1$/i.test(cell.formula || '') ? rowNumber - 1 : Math.trunc(number(cell));
       if (!lessonNo) continue;
-      const kindRaw = text(row.getCell(headerMap.get('종류')!));
-      const kind = normalizeActivityKind(kindRaw);
-      rows.push({
+      const plan = {
         id: `excel:${rowNumber}`,
         lessonNo,
         progress: text(row.getCell(headerMap.get('진도')!)),
         content: text(row.getCell(headerMap.get('내용')!)),
-        memo: text(row.getCell(headerMap.get('메모')!)),
-        kind,
-        sourceFiles: text(row.getCell(headerMap.get('산출물')!)),
         prompt: text(row.getCell(headerMap.get('프롬프트')!)),
-      });
+        ...sourceFields(PLAN_HEADERS.slice(4).map(header => text(row.getCell(headerMap.get(header)!)))),
+      };
+      if (plan.progress || plan.content || plan.prompt || SOURCE_FIELDS.some(field => plan[field])) rows.push(plan);
     }
     return rows;
   }
@@ -149,9 +148,12 @@ export class WorkbookGateway {
           note: value && value !== '/' ? value : '',
         });
       }
+      const value = text(sheet.getCell(3, column));
+      const lessons = lessonValue(value);
+      if (value && !lessons) throw new Error(`${roomNumber}강의실 ${date} 차시를 확인하세요. 예: 1, 2`);
       dates.push({
         date,
-        lessonNo: number(sheet.getCell(3, column)),
+        lessonNo: lessons ?? 0,
         progress: text(sheet.getCell(4, column)),
         journal: text(sheet.getCell(5, column)),
         observations,
@@ -171,8 +173,13 @@ export class WorkbookGateway {
 
   private static addPlanSheet(workbook: ExcelJS.Workbook, rows: LessonPlanRow[]) {
     const sheet = workbook.addWorksheet('진도');
-    sheet.addRow(['차시', '진도', '내용', '메모', '종류', '산출물', '프롬프트']);
-    rows.forEach(row => sheet.addRow([row.lessonNo, row.progress, row.content, row.memo, row.kind, row.sourceFiles, row.prompt]));
+    sheet.addRow(PLAN_HEADERS);
+    // Preserve manually assigned numbers for plans with gaps or repeated lessons.
+    const sequential = rows.every((row, index) => row.lessonNo === index + 1);
+    rows.forEach(row => {
+      const added = sheet.addRow(planValues(row));
+      if (sequential) added.getCell(1).value = { formula: 'ROW()-1', result: row.lessonNo };
+    });
     WorkbookGateway.formatPlanSheet(sheet);
   }
 
@@ -207,12 +214,12 @@ export class WorkbookGateway {
     const currentYear = new Date().getFullYear();
     sheet.getCell(1, templateColumn).value = new Date(Date.UTC(currentYear, 0, 1));
     const previousLesson = classroom.dates.at(-1)?.lessonNo || 0;
-    const nextLesson = previousLesson + 1;
+    const nextLesson = nextActivityLessonNo(previousLesson);
     WorkbookGateway.setAttendanceFormula(sheet, templateColumn, classroom.students.length, classroom.students.length);
     if (templateColumn === 5) sheet.getCell(3, templateColumn).value = nextLesson;
     else {
       const previousLetter = sheet.getColumn(templateColumn - 1).letter;
-      sheet.getCell(3, templateColumn).value = { formula: `${previousLetter}3+1`, result: nextLesson };
+      sheet.getCell(3, templateColumn).value = { formula: `IF(${previousLetter}3="","",MAX(--TRIM(_xlfn.TEXTSPLIT(${previousLetter}3&"",",")))+1)`, result: nextLesson };
     }
     WorkbookGateway.setProgressFormula(sheet, templateColumn, plans.find(plan => plan.lessonNo === nextLesson)?.progress || '');
     WorkbookGateway.formatClassroomSheet(sheet, templateColumn, classroom.students.length);
@@ -230,7 +237,7 @@ export class WorkbookGateway {
   private static setProgressFormula(sheet: ExcelJS.Worksheet, column: number, result: string) {
     const letter = sheet.getColumn(column).letter;
     sheet.getCell(4, column).value = {
-      formula: `_xlfn.XLOOKUP(${letter}3,'진도'!$A:$A,'진도'!$B:$B,"")`,
+      formula: `IF(${letter}3="","",_xlfn.TEXTJOIN(CHAR(10),TRUE,_xlfn.XLOOKUP(--TRIM(_xlfn.TEXTSPLIT(${letter}3&"",",")),'진도'!$A:$A,'진도'!$B:$B,"")))`,
       result,
     };
   }
@@ -238,21 +245,14 @@ export class WorkbookGateway {
   private static formatPlanSheet(sheet: ExcelJS.Worksheet) {
     sheet.properties.defaultRowHeight = 18;
     sheet.views = [{ state: 'frozen', ySplit: 1, topLeftCell: 'A2', activeCell: 'A2', showGridLines: true, zoomScale: 100, zoomScaleNormal: 100 }];
-    [10.7109375, 30.7109375, 30.7109375, 30.7109375, 10.7109375, 10.7109375, 10.7109375]
+    [10.7109375, 30.7109375, 30.7109375, 30.7109375, ...SOURCE_FIELDS.map(() => 42)]
       .forEach((width, index) => { sheet.getColumn(index + 1).width = width; });
     sheet.eachRow(row => {
-      row.height = 18;
+      row.height = 18 * Math.max(1, ...SOURCE_FIELDS.map((_, i) => row.getCell(i + 5).text.split('\n').length));
       row.eachCell(cell => { cell.alignment = { vertical: 'middle', wrapText: true }; });
     });
     const headerFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9D9D9' }, bgColor: { argb: 'FFFFFFFF' } };
     sheet.getRow(1).eachCell(cell => { cell.fill = headerFill; });
-    for (let row = 2; row <= Math.max(2, sheet.rowCount); row += 1) {
-      sheet.getCell(row, 5).dataValidation = {
-        type: 'list',
-        allowBlank: true,
-        formulae: [`"${ACTIVITY_KINDS.join(',')}"`],
-      };
-    }
   }
 
   private static formatClassroomSheet(sheet: ExcelJS.Worksheet, lastColumn: number, studentCount: number) {

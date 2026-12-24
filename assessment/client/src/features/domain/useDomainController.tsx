@@ -1333,7 +1333,7 @@ export function useDomainController() {
     const chatContext = messagesToPrompt(domainAiChats.records, commentsMetaPrompts[-1] || '');
     const extra = chatContext.trim() ? `\n\n대화 맥락 및 추가 요청:\n${chatContext.trim()}` : '';
     await runAiJsonArrayGeneration<any>({
-      title: '기록 기준 항목 생성 중',
+      title: '항목 생성 중',
       errorMessage: '생성 실패',
       setLoading: setGeneratingComments,
       systemPrompt: '당신은 기록 기준 생성 AI입니다. 과목·영역·성취기준·채점기준을 참고하여 공통 기록 기준 1개와 항목별 기록 기준을 생성하세요.',

@@ -1,7 +1,7 @@
 import { createClient, type Client, type InValue } from '@libsql/client';
 import path from 'path';
 import { DATA_DIR, ensureDir } from './storage';
-import { ACTIVITY_KINDS } from './activityRules';
+import { DEFAULT_ACTIVITY_COMMON_PROMPT, DEFAULT_APPLICATION_PROMPT } from './activityRules';
 import { initContentHistory } from './contentHistory';
 
 ensureDir(DATA_DIR);
@@ -16,10 +16,12 @@ const CREATE_LESSON_PLANS = `CREATE TABLE IF NOT EXISTS lesson_plans (
   lesson_no   REAL NOT NULL,
   progress    TEXT NOT NULL DEFAULT '',
   content     TEXT NOT NULL DEFAULT '',
-  memo        TEXT NOT NULL DEFAULT '',
-  kind        TEXT NOT NULL DEFAULT '기타' CHECK(kind IN (${ACTIVITY_KINDS.map(kind => `'${kind}'`).join(', ')})),
-  source_files TEXT NOT NULL DEFAULT '',
-  prompt      TEXT NOT NULL DEFAULT '',
+  prompt             TEXT NOT NULL DEFAULT '',
+  concept_files      TEXT NOT NULL DEFAULT '',
+  practice_files     TEXT NOT NULL DEFAULT '',
+  application_files  TEXT NOT NULL DEFAULT '',
+  inquiry_files      TEXT NOT NULL DEFAULT '',
+  other_files        TEXT NOT NULL DEFAULT '',
   sort_order  INTEGER NOT NULL DEFAULT 0,
   updated_at  TEXT DEFAULT (datetime('now'))
 )`;
@@ -316,12 +318,12 @@ export async function initDb(): Promise<void> {
       subject               TEXT NOT NULL,
       record_mode           TEXT NOT NULL DEFAULT 'app' CHECK(record_mode IN ('app', 'excel')),
       excel_path            TEXT NOT NULL DEFAULT '',
-      source_folder         TEXT NOT NULL DEFAULT '',
       source_filename       TEXT NOT NULL DEFAULT '',
       source_filepath       TEXT NOT NULL DEFAULT '',
-      common_prompt         TEXT NOT NULL DEFAULT '제출물에 있는 사실만 쓴다. 칭찬, 평가, 점수는 쓰지 않는다. 학생 이름을 쓰지 않는다. 한국어로 쓴다.',
+      common_prompt         TEXT NOT NULL DEFAULT '${DEFAULT_ACTIVITY_COMMON_PROMPT}',
       practice_prompt       TEXT NOT NULL DEFAULT '원본과 비교해 진행도를 n/m으로 쓴다. 마지막으로 완료한 단계, 결과가 없거나 오류가 있는 단계, 원본에서 바꾼 부분을 쓴다.',
       inquiry_prompt        TEXT NOT NULL DEFAULT '질문, 사용한 데이터와 방법, 결과를 2~3문장으로 쓴다. 다시 제출한 경우 달라진 점을 먼저 쓴다.',
+      application_prompt    TEXT NOT NULL DEFAULT '${DEFAULT_APPLICATION_PROMPT}',
       concept_prompt        TEXT NOT NULL DEFAULT '1문장으로 쓴다. 제출물이 없으면 "제출물 없음"이라고 쓴다.',
       other_prompt          TEXT NOT NULL DEFAULT '1문장으로 쓴다.',
       comprehensive_prompt  TEXT NOT NULL DEFAULT '학기 전체의 활동 요약, 관찰, 성찰을 바탕으로 반복되는 관심, 시도, 변화와 구체적인 사실을 간결하게 종합한다. 학생 이름과 평가·점수는 쓰지 않는다.',
@@ -397,12 +399,6 @@ export async function initDb(): Promise<void> {
       summary     TEXT NOT NULL DEFAULT '',
       updated_at  TEXT DEFAULT (datetime('now'))
     );
-
-    CREATE TABLE IF NOT EXISTS activity_class_settings (
-      class_id    INTEGER PRIMARY KEY REFERENCES classes(id) ON DELETE CASCADE,
-      source_folder TEXT NOT NULL DEFAULT '',
-      updated_at  TEXT DEFAULT (datetime('now'))
-    );
   `);
 
   await ensureColumn('classes', 'scoring_filename', "TEXT NOT NULL DEFAULT ''");
@@ -456,21 +452,8 @@ export async function initDb(): Promise<void> {
          GROUP BY year, semester, grade, subject
        )`
   );
-  await migrateLessonPlanKinds();
   await initContentHistory(db);
   initialized = true;
-}
-
-async function migrateLessonPlanKinds(): Promise<void> {
-  const db = getClient();
-  const schema = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='lesson_plans'");
-  if (String(schema.rows[0]?.sql).includes("'제외'")) return;
-  await db.batch([
-    'ALTER TABLE lesson_plans RENAME TO lesson_plans_old',
-    CREATE_LESSON_PLANS,
-    'INSERT INTO lesson_plans SELECT * FROM lesson_plans_old',
-    'DROP TABLE lesson_plans_old',
-  ], 'write');
 }
 
 async function seedExistingScoreHistory(): Promise<void> {

@@ -185,7 +185,7 @@ export function useRecordsHeader({
     disabled={disabled}
     batchDisabled={!claudeBatchAvailable}
     immediateTitle={immediateTitle}
-    batchTitle={claudeBatchAvailable ? batchTitle : 'Claude 공급자에서만 사용할 수 있습니다.'}
+    batchTitle={claudeBatchAvailable ? batchTitle : '현재 선택한 AI 공급자는 배치 요청을 지원하지 않습니다.'}
   />;
 
   const actions: PageHeaderAction[] = [
@@ -206,7 +206,7 @@ export function useRecordsHeader({
         onBatch: handleStartClaudeBatch,
         disabled: recordActionBusy || batchGenerating || !aiEnabled || !canGenerateInFilter,
         immediateTitle: `선택된 항목 ${generationLabel} 즉시 처리`,
-        batchTitle: `선택된 항목 ${generationLabel} Claude 배치 처리`,
+        batchTitle: `선택된 항목 ${generationLabel} 배치 처리`,
       }),
     }] : []),
     ...(showSpellcheckAction ? [{
@@ -220,14 +220,14 @@ export function useRecordsHeader({
         onBatch: handleStartClaudeSpellcheckBatch,
         disabled: recordActionBusy || !!spellcheckProgress || spellcheckingCount > 0 || !aiEnabled,
         immediateTitle: selectedStudentCount > 0 ? '선택한 행 즉시 교정' : '전체 행 즉시 교정',
-        batchTitle: selectedStudentCount > 0 ? '선택한 행 Claude 배치 교정' : '전체 행 Claude 배치 교정',
+        batchTitle: selectedStudentCount > 0 ? '선택한 행 배치 교정' : '전체 행 배치 교정',
       }),
     }] : []),
     ...(claudeBatchJobCount > 0 ? [{
       kind: 'result' as const, key: 'claude-batch-results',
       label: claudeBatchJobCount,
       onClick: handleOpenClaudeBatchResults,
-      title: 'Claude 배치 결과',
+      title: '배치 결과',
       disabled: recordActionBusy,
     }] : []),
     {

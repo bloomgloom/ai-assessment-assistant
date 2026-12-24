@@ -629,6 +629,19 @@ async function createWindow() {
       }),
     };
   });
+  ipcMain.handle('link-lesson-sources', async (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return [];
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: '산출물 원본 연결', buttonLabel: '연결', defaultPath: getLastFileDialogDir(),
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (canceled || !filePaths.length) return [];
+    if (filePaths.some(file => !path.isAbsolute(file) || /[\r\n]/.test(file) || file !== file.trim())) {
+      throw new Error('원본 파일 경로를 확인하세요.');
+    }
+    rememberFileDialogPath(filePaths[0]);
+    return filePaths.map(file => file.normalize('NFC'));
+  });
   ipcMain.handle('open-directory', async (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return { canceled: true };
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -826,7 +839,7 @@ async function confirmApplicationClose() {
         await dialog.showMessageBox(mainWindow, {
           type: 'info',
           title: '배치 요청 준비 중',
-          message: 'Claude 배치 요청을 준비하고 있습니다.',
+          message: '배치 요청을 준비하고 있습니다.',
           detail: '학생 산출물과 노트북 실행 결과를 확인하는 중입니다. 요청 준비가 끝난 후 다시 시도해 주세요.',
           buttons: ['확인'],
           defaultId: 0,

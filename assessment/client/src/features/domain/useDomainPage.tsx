@@ -163,8 +163,7 @@ export function useDomainPage() {
       isCustomDomain: domain.isCustomDomain,
       subjectDomains: {
         prompt: {
-          label: '평가 영역 AI 채팅',
-          generateLabel: '반영',
+          label: '영역 생성',
           placeholder: '예: 지필 2개와 수행평가 1개로 구성해 줘',
           messages: domain.subjectDomainsChat,
           draft: domain.subjectDomainsDraft,

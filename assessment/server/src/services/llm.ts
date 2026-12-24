@@ -199,6 +199,17 @@ export interface LLMImageAttachment {
   data: string;
 }
 
+export interface StructuredPrompt {
+  system: string;
+  user: Array<string | LLMImageAttachment>;
+}
+
+export type LLMPrompt = string | StructuredPrompt;
+
+function promptText(prompt: LLMPrompt): string {
+  return typeof prompt === 'string' ? prompt : [prompt.system, ...prompt.user.filter(block => typeof block === 'string')].join('\n\n');
+}
+
 interface LLMCallResult {
   text: string;
   requestJson: unknown;
@@ -455,6 +466,9 @@ async function writeLLMLog(params: {
   log?: LLMLogOptions;
 }): Promise<void> {
   try {
+    const body = params.requestJson;
+    const model = body && typeof body === 'object' && 'model' in body && typeof body.model === 'string'
+      ? body.model : params.settings.model || (params.settings.provider === 'gemini' ? DEFAULT_GEMINI_MODEL : '');
     const entryNumber = params.log?.session ? params.log.session.nextEntry++ : undefined;
     const title = params.log?.session
       ? `===== LLM CALL ${entryNumber}${params.log.label ? `: ${params.log.label}` : ''} =====`
@@ -469,7 +483,7 @@ async function writeLLMLog(params: {
       `request_started_at: ${params.startedAt.toISOString()}`,
       `request_finished_at: ${params.finishedAt.toISOString()}`,
       `provider: ${params.settings.provider}`,
-      `model: ${params.settings.model || '(default)'}`,
+      `model: ${model || '(default)'}`,
       `base_url: ${params.settings.baseUrl || '(default)'}`,
       `temperature: ${params.temperature ?? '(default)'}`,
       `anthropic_effort: ${params.anthropicEffort ?? '(default)'}`,
@@ -518,6 +532,7 @@ async function writeLLMLog(params: {
 
 async function writeLLMJsonLog(params: {
   label: string;
+  models?: string[];
   settings: LLMSettings;
   startedAt: Date;
   finishedAt: Date;
@@ -540,7 +555,7 @@ async function writeLLMJsonLog(params: {
       `request_started_at: ${params.startedAt.toISOString()}`,
       `request_finished_at: ${params.finishedAt.toISOString()}`,
       `provider: ${params.settings.provider}`,
-      `model: ${params.settings.model || '(default)'}`,
+      ...(params.models?.length ? [`model: ${params.models.join(', ')}`] : []),
       '',
       '===== LLM REQUEST JSON =====',
       formatLogJson(params.requestJson),
@@ -588,7 +603,7 @@ function promptWithJsonSchema(prompt: string, schema: AnthropicJsonSchema) {
 }
 
 export async function callLLM(
-  prompt: string,
+  prompt: LLMPrompt,
   settings?: LLMSettings,
   signal?: AbortSignal,
   log?: LLMLogOptions,
@@ -610,8 +625,14 @@ export async function callLLM(
     : undefined;
   const anthropicEffort = taskOptions.effort;
   const anthropicPromptCachingEnabled = cfg.provider === 'anthropic' ? true : undefined;
+  if (typeof prompt !== 'string') {
+    attachments = prompt.user.filter((block): block is LLMImageAttachment => typeof block !== 'string');
+    cachePrefix = prompt.system;
+  }
   const requestPrompt = outputSchema && cfg.provider !== 'anthropic'
-    ? promptWithJsonSchema(prompt, outputSchema)
+    ? typeof prompt === 'string'
+      ? promptWithJsonSchema(prompt, outputSchema)
+      : { ...prompt, system: promptWithJsonSchema(prompt.system, outputSchema) }
     : prompt;
 
   try {
@@ -623,12 +644,12 @@ export async function callLLM(
     else result = await callOpenAI(requestPrompt, requestCfg, signal, attachments, requestTemperature, taskOptions);
 
     if (cfg.loggingEnabled) {
-      await writeLLMLog({ startedAt, finishedAt: new Date(), settings: requestCfg, prompt: requestPrompt, attachments, requestJson: result.requestJson, responseJson: result.responseJson, output: result.text, thinkingSummary: result.thinkingSummary, log, temperature: requestTemperature, anthropicEffort, anthropicPromptCachingEnabled, anthropicCachePrefixChars: cachePrefix?.length });
+      await writeLLMLog({ startedAt, finishedAt: new Date(), settings: requestCfg, prompt: promptText(requestPrompt), attachments, requestJson: result.requestJson, responseJson: result.responseJson, output: result.text, thinkingSummary: result.thinkingSummary, log, temperature: requestTemperature, anthropicEffort, anthropicPromptCachingEnabled, anthropicCachePrefixChars: cachePrefix?.length });
     }
     return result.text;
   } catch (error) {
     if (cfg.loggingEnabled) {
-      await writeLLMLog({ startedAt, finishedAt: new Date(), settings: requestCfg, prompt: requestPrompt, attachments, error, log, temperature: requestTemperature, anthropicEffort, anthropicPromptCachingEnabled, anthropicCachePrefixChars: cachePrefix?.length });
+      await writeLLMLog({ startedAt, finishedAt: new Date(), settings: requestCfg, prompt: promptText(requestPrompt), attachments, error, log, temperature: requestTemperature, anthropicEffort, anthropicPromptCachingEnabled, anthropicCachePrefixChars: cachePrefix?.length });
     }
     throw error;
   }
@@ -654,12 +675,21 @@ function splitPromptForCache(prompt: string, cachePrefix?: string) {
   };
 }
 
-async function callOpenAI(prompt: string, cfg: LLMSettings, signal?: AbortSignal, attachments: LLMImageAttachment[] = [], temperature?: number, outputOptions = outputOptionsForTask(cfg)): Promise<LLMCallResult> {
+function structuredChatMessages(prompt: StructuredPrompt) {
+  return [
+    { role: 'system', content: prompt.system },
+    { role: 'user', content: prompt.user.map(block => typeof block === 'string'
+      ? { type: 'text', text: block }
+      : { type: 'image_url', image_url: { url: `data:${block.mimeType};base64,${block.data}` } }) },
+  ];
+}
+
+async function callOpenAI(prompt: LLMPrompt, cfg: LLMSettings, signal?: AbortSignal, attachments: LLMImageAttachment[] = [], temperature?: number, outputOptions = outputOptionsForTask(cfg)): Promise<LLMCallResult> {
   const baseUrl = cfg.baseUrl || 'https://api.openai.com/v1';
   const model = cfg.model || 'gpt-4o-mini';
   const requestJson = {
     model,
-    messages: [{ role: 'user', content: buildOpenAIContent(prompt, attachments) }],
+    messages: typeof prompt === 'string' ? [{ role: 'user', content: buildOpenAIContent(prompt, attachments) }] : structuredChatMessages(prompt),
     ...(temperature !== undefined ? { temperature } : {}),
     max_completion_tokens: sanitizeAnthropicMaxTokens(outputOptions.maxTokens),
     ...(outputOptions.reasoningEffort ? { reasoning_effort: outputOptions.reasoningEffort } : {}),
@@ -676,7 +706,16 @@ async function callOpenAI(prompt: string, cfg: LLMSettings, signal?: AbortSignal
   return { text: data.choices[0]?.message?.content || '', requestJson, responseJson: data };
 }
 
-function buildAnthropicContent(prompt: string, attachments: LLMImageAttachment[], promptCachingEnabled?: boolean, cachePrefix?: string) {
+function buildAnthropicContent(prompt: LLMPrompt, attachments: LLMImageAttachment[], promptCachingEnabled?: boolean, cachePrefix?: string) {
+  if (typeof prompt !== 'string') {
+    return {
+      system: [{ type: 'text', text: prompt.system, cache_control: { type: 'ephemeral', ttl: '1h' } }],
+      content: prompt.user.map(block => typeof block === 'string'
+        ? { type: 'text', text: block }
+        : { type: 'image', source: { type: 'base64', media_type: block.mimeType, data: block.data } }),
+      usedBlockCache: true,
+    };
+  }
   const cached = promptCachingEnabled === true ? splitPromptForCache(prompt, cachePrefix) : { prefix: '', dynamic: prompt };
   const attachmentBlocks = attachments.map((item) => ({
     type: 'image',
@@ -723,7 +762,7 @@ function buildAnthropicContent(prompt: string, attachments: LLMImageAttachment[]
 }
 
 export function buildAnthropicMessageParams(
-  prompt: string,
+  prompt: LLMPrompt,
   cfg: LLMSettings,
   attachments: LLMImageAttachment[] = [],
   temperature?: number,
@@ -756,7 +795,7 @@ export function buildAnthropicMessageParams(
 }
 
 async function callAnthropic(
-  prompt: string,
+  prompt: LLMPrompt,
   cfg: LLMSettings,
   signal?: AbortSignal,
   attachments: LLMImageAttachment[] = [],
@@ -816,6 +855,8 @@ const ANTHROPIC_BATCH_CREATE_TIMEOUT_MS = 10 * 60 * 1000;
 export async function createAnthropicMessageBatch(cfg: LLMSettings, requests: AnthropicBatchRequest[]): Promise<AnthropicBatchInfo> {
   const startedAt = new Date();
   const requestJson = { requests };
+  const models = [...new Set(requests.map(({ params }) => params.model)
+    .filter((model): model is string => typeof model === 'string' && !!model))];
   let res: Response;
   try {
     res = await fetch('https://api.anthropic.com/v1/messages/batches', {
@@ -832,12 +873,12 @@ export async function createAnthropicMessageBatch(cfg: LLMSettings, requests: An
     const timedOut = cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError');
     const error = new Error(
       timedOut
-        ? 'Claude 배치 생성 요청이 10분 안에 응답하지 않아 중단되었습니다. 잠시 후 다시 시도해 주세요.'
-        : `Anthropic Batch API 연결 오류: ${cause instanceof Error ? cause.message : String(cause)}`
+        ? '배치 생성 요청이 10분 안에 응답하지 않아 중단되었습니다. 잠시 후 다시 시도해 주세요.'
+        : `배치 API 연결 오류: ${cause instanceof Error ? cause.message : String(cause)}`
     );
     error.name = timedOut ? 'ClaudeBatchCreateTimeoutError' : 'ClaudeBatchCreateNetworkError';
     await writeLLMJsonLog({
-      label: 'ANTHROPIC BATCH CREATE',
+      label: 'ANTHROPIC BATCH CREATE', models,
       settings: cfg,
       startedAt,
       finishedAt: new Date(),
@@ -848,11 +889,11 @@ export async function createAnthropicMessageBatch(cfg: LLMSettings, requests: An
   }
   const responseJson = await res.json().catch(async () => ({ raw: await res.text().catch(() => '') }));
   if (!res.ok) {
-    const error = new Error(`Anthropic Batch API error ${res.status}: ${formatLogJson(responseJson)}`);
-    await writeLLMJsonLog({ label: 'ANTHROPIC BATCH CREATE', settings: cfg, startedAt, finishedAt: new Date(), requestJson, responseJson, error });
+    const error = new Error(`배치 API 오류 ${res.status}: ${formatLogJson(responseJson)}`);
+    await writeLLMJsonLog({ label: 'ANTHROPIC BATCH CREATE', models, settings: cfg, startedAt, finishedAt: new Date(), requestJson, responseJson, error });
     throw error;
   }
-  await writeLLMJsonLog({ label: 'ANTHROPIC BATCH CREATE', settings: cfg, startedAt, finishedAt: new Date(), requestJson, responseJson });
+  await writeLLMJsonLog({ label: 'ANTHROPIC BATCH CREATE', models, settings: cfg, startedAt, finishedAt: new Date(), requestJson, responseJson });
   return responseJson as AnthropicBatchInfo;
 }
 
@@ -867,7 +908,7 @@ export async function retrieveAnthropicMessageBatch(cfg: LLMSettings, batchId: s
   });
   const responseJson = await res.json().catch(async () => ({ raw: await res.text().catch(() => '') }));
   if (!res.ok) {
-    const error = new Error(`Anthropic Batch 조회 오류 ${res.status}: ${formatLogJson(responseJson)}`);
+    const error = new Error(`배치 조회 오류 ${res.status}: ${formatLogJson(responseJson)}`);
     await writeLLMJsonLog({ label: 'ANTHROPIC BATCH RETRIEVE', settings: cfg, startedAt, finishedAt: new Date(), requestJson, responseJson, error });
     throw error;
   }
@@ -887,7 +928,7 @@ export async function retrieveAnthropicMessageBatchResults(cfg: LLMSettings, bat
   const text = await res.text();
   if (!res.ok) {
     const responseJson = { raw: text };
-    const error = new Error(`Anthropic Batch 결과 조회 오류 ${res.status}: ${text}`);
+    const error = new Error(`배치 결과 조회 오류 ${res.status}: ${text}`);
     await writeLLMJsonLog({ label: 'ANTHROPIC BATCH RESULTS', settings: cfg, startedAt, finishedAt: new Date(), requestJson, responseJson, error });
     throw error;
   }
@@ -921,8 +962,10 @@ function geminiThinkingBudget(level: GeminiThinkingLevel) {
   return 4096;
 }
 
-async function callGemini(prompt: string, cfg: LLMSettings, signal?: AbortSignal, attachments: LLMImageAttachment[] = [], temperature?: number, outputOptions = outputOptionsForTask(cfg)): Promise<LLMCallResult> {
-  const model = cfg.model || 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+
+async function callGemini(prompt: LLMPrompt, cfg: LLMSettings, signal?: AbortSignal, attachments: LLMImageAttachment[] = [], temperature?: number, outputOptions = outputOptionsForTask(cfg)): Promise<LLMCallResult> {
+  const model = cfg.model || DEFAULT_GEMINI_MODEL;
   const generationConfig = {
     ...(temperature !== undefined ? { temperature } : {}),
     maxOutputTokens: sanitizeAnthropicMaxTokens(outputOptions.maxTokens),
@@ -931,16 +974,10 @@ async function callGemini(prompt: string, cfg: LLMSettings, signal?: AbortSignal
       : {}),
   };
   const requestJson = {
+    ...(typeof prompt === 'string' ? {} : { system_instruction: { parts: [{ text: prompt.system }] } }),
     contents: [{
-      parts: [
-        { text: prompt },
-        ...attachments.map((item) => ({
-          inline_data: {
-            mime_type: item.mimeType,
-            data: item.data,
-          },
-        })),
-      ],
+      parts: (typeof prompt === 'string' ? [prompt, ...attachments] : prompt.user).map(block =>
+        typeof block === 'string' ? { text: block } : { inline_data: { mime_type: block.mimeType, data: block.data } }),
     }],
     generationConfig,
   };
@@ -960,7 +997,7 @@ async function callGemini(prompt: string, cfg: LLMSettings, signal?: AbortSignal
   return { text: data.candidates[0]?.content?.parts[0]?.text || '', requestJson, responseJson: data };
 }
 
-async function callOpenAICompatible(prompt: string, cfg: LLMSettings, signal?: AbortSignal, attachments: LLMImageAttachment[] = [], temperature?: number): Promise<LLMCallResult> {
+async function callOpenAICompatible(prompt: LLMPrompt, cfg: LLMSettings, signal?: AbortSignal, attachments: LLMImageAttachment[] = [], temperature?: number): Promise<LLMCallResult> {
   const baseUrl = cfg.baseUrl || 'http://localhost:8000/v1';
   const model = cfg.model;
   if (!model) throw new Error('OpenAI 호환: 모델명을 설정해주세요. 모델 가져오기를 사용하거나 직접 입력하세요.');
@@ -968,10 +1005,10 @@ async function callOpenAICompatible(prompt: string, cfg: LLMSettings, signal?: A
   const doRequest = async (): Promise<LLMCallResult> => {
     const requestJson = {
       model,
-      messages: [
+      messages: typeof prompt === 'string' ? [
         { role: 'system', content: '당신은 유능하고 친절한 AI 어시스턴트입니다.' },
         { role: 'user', content: buildOpenAIContent(prompt, attachments) },
-      ],
+      ] : structuredChatMessages(prompt),
       ...(temperature !== undefined ? { temperature } : {}),
       max_tokens: 8192,
     };
@@ -1006,12 +1043,14 @@ async function callOpenAICompatible(prompt: string, cfg: LLMSettings, signal?: A
   return doRequest();
 }
 
-async function callOllama(prompt: string, cfg: LLMSettings, signal?: AbortSignal, attachments: LLMImageAttachment[] = [], temperature?: number): Promise<LLMCallResult> {
+async function callOllama(prompt: LLMPrompt, cfg: LLMSettings, signal?: AbortSignal, attachments: LLMImageAttachment[] = [], temperature?: number): Promise<LLMCallResult> {
   const baseUrl = cfg.baseUrl || 'http://localhost:11434';
   const model = cfg.model || 'llama3';
   const requestJson = {
     model,
-    prompt,
+    ...(typeof prompt === 'string' ? { prompt } : {
+      system: prompt.system, prompt: prompt.user.filter(block => typeof block === 'string').join('\n\n'),
+    }),
     stream: false,
     ...(temperature !== undefined ? { options: { temperature } } : {}),
     ...(attachments.length ? { images: attachments.map((item) => item.data) } : {}),

@@ -239,7 +239,7 @@ export function renderPageHeaderActions(actions: PageHeaderAction[]): ToolbarIte
   }));
   if (moreActions.length > 0) {
     const label = moreActions.some(action => action.kind === 'find') ? '더 보기' : '백업 및 복원';
-    const menu = <HeaderActionMenu label={label} icon={<MoreHorizontal size={19} aria-hidden="true" />}>
+    const menu = <HeaderActionMenu label={label} hideTooltip icon={<MoreHorizontal size={19} aria-hidden="true" />}>
       {close => moreActions.map(action => renderAction(action, false, close))}
     </HeaderActionMenu>;
     items.push({ key: 'backup-menu', control: menu, menu, measure: <span className="toolbar-action" /> });

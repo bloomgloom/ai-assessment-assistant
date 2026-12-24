@@ -6,13 +6,15 @@ import { execute, getClient, queryAll, queryOne, transaction } from '../services
 import { ACTIVITY_RECORDS_DIR, TEMP_DIR, ensureDir, moveFileToTrash, resolveStoredPath, restoreTrashedFile, toStoredPath } from '../services/storage';
 import { entriesFromImportSource } from '../services/importEntries';
 import { ArtifactImportService, parseBulkExistingPolicy, preflightArtifactImports, type ArtifactImportResult } from '../services/artifactImportService';
+import { lessonSourcePath } from '../services/lessonSourcePath';
+import { readPlanRows } from './lessonPlans';
 import { WorkbookGateway, type LessonPlanRow } from '../services/lessonPlanExcel';
-import { prepareArtifactPromptContents, type ArtifactRow } from '../services/artifactPrompt';
-import { buildAnthropicMessageParams, callLLM, createAnthropicMessageBatch, getLLMSettings, type AnthropicBatchRequest, type LLMImageAttachment, type LLMSettings } from '../services/llm';
+import { artifactIntroStripOptions, extractIpynbInputText, prepareStudentPrompt, ACTIVITY_REQUEST, type ArtifactRow } from '../services/artifactPrompt';
+import { buildAnthropicMessageParams, callLLM, createAnthropicMessageBatch, getLLMSettings, type AnthropicBatchRequest, type LLMPrompt, type LLMSettings } from '../services/llm';
 import { decodeUploadFilename } from '../services/filename';
 import { parseActivityReflectionCsv } from '../services/activityReflectionCsv';
 import { activityDateFromPath, importDateFolders, isReflectionImportPath } from '../services/activityImportPaths';
-import { activityFilenameDecision, nextActivityLessonNo } from '../services/activityRules';
+import { DEFAULT_ACTIVITY_COMMON_PROMPT, activityFilenameDecision, activityKindPrompts, planMaterials, hasMaterials, planPaths, nextActivityLessonNo, lessonValue, lessonNumbers, activityProgressForLesson, type ActivityLessons } from '../services/activityRules';
 import { parseFirstJson } from '../services/json';
 import { artifactContentType, sendArtifactFile } from '../services/artifactFileResponse';
 
@@ -59,28 +61,15 @@ async function assertAppMode(cls: ClassRow): Promise<void> {
   if (settings?.record_mode === 'excel') throw new Error('엑셀 모드에서는 날짜와 관찰을 앱에서 수정할 수 없습니다.');
 }
 
-async function progressForLesson(cls: ClassRow, lessonNo: number): Promise<string> {
-  const settings = await planSettings(cls);
-  if (settings?.record_mode === 'excel') {
-    const excelPath = resolveStoredPath(settings.source_filepath || settings.excel_path || '');
-    if (!excelPath || !fs.existsSync(excelPath)) return '';
-    return (await WorkbookGateway.open(excelPath)).readPlans().find(item => item.lessonNo === lessonNo)?.progress || '';
-  }
-  const plan = await queryOne<{ progress: string }>(
-    'SELECT progress FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=? AND lesson_no=? ORDER BY sort_order LIMIT 1',
-    [cls.year, cls.semester, cls.grade, cls.subject, lessonNo]
-  );
-  return String(plan?.progress || '');
-}
-
 async function syncAppProgress(classId: string | number): Promise<void> {
   const cls = await classById(classId);
   if (!cls) return;
   const settings = await planSettings(cls);
   if (settings?.record_mode === 'excel') return;
-  const dates = await queryAll<{ id: number; lesson_no: number; progress: string }>('SELECT id,lesson_no,progress FROM activity_dates WHERE class_id=?', [classId]);
+  const rows = await readPlanRows(cls, settings);
+  const dates = await queryAll<{ id: number; lesson_no: ActivityLessons; progress: string }>('SELECT id,lesson_no,progress FROM activity_dates WHERE class_id=?', [classId]);
   for (const date of dates) {
-    const progress = await progressForLesson(cls, Number(date.lesson_no));
+    const progress = activityProgressForLesson(rows, date.lesson_no);
     if (progress !== date.progress) await execute('UPDATE activity_dates SET progress=?,updated_at=datetime(\'now\') WHERE id=?', [progress, date.id]);
   }
 }
@@ -166,9 +155,10 @@ router.post('/:classId/dates', async (req, res) => {
     await assertAppMode(cls);
     const date = String(req.body.date || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: '날짜 형식이 올바르지 않습니다.' });
-    const previous = await queryOne<{ lesson_no: number }>('SELECT lesson_no FROM activity_dates WHERE class_id=? ORDER BY activity_date DESC,id DESC LIMIT 1', [cls.id]);
-    const lessonNo = Number(req.body.lessonNo ?? nextActivityLessonNo(previous?.lesson_no));
-    const progress = await progressForLesson(cls, lessonNo);
+    const previous = await queryOne<{ lesson_no: ActivityLessons }>('SELECT lesson_no FROM activity_dates WHERE class_id=? ORDER BY activity_date DESC,id DESC LIMIT 1', [cls.id]);
+    const lessonNo = lessonValue(req.body.lessonNo ?? nextActivityLessonNo(previous?.lesson_no));
+    if (!lessonNo) return res.status(400).json({ error: '차시를 확인하세요. 예: 1, 2' });
+    const progress = activityProgressForLesson(await readPlanRows(cls), lessonNo);
     const result = await execute(
       `INSERT INTO activity_dates(class_id,activity_date,lesson_no,progress,journal,source_mode)
        VALUES(?,?,?,?,?,'app')`,
@@ -184,9 +174,9 @@ router.patch('/:classId/dates/:id', async (req, res) => {
     if (!cls) return res.status(404).json({ error: '수업을 찾을 수 없습니다.' });
     await assertAppMode(cls);
     const date = String(req.body.date || '');
-    const lessonNo = Number(req.body.lessonNo || 0);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || lessonNo <= 0) return res.status(400).json({ error: '날짜와 차시가 올바르지 않습니다.' });
-    const progress = await progressForLesson(cls, lessonNo);
+    const lessonNo = lessonValue(req.body.lessonNo);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !lessonNo) return res.status(400).json({ error: '날짜와 차시가 올바르지 않습니다.' });
+    const progress = activityProgressForLesson(await readPlanRows(cls), lessonNo);
     await execute(
       `UPDATE activity_dates SET activity_date=?,lesson_no=?,progress=?,journal=?,updated_at=datetime('now') WHERE id=? AND class_id=?`,
       [date, lessonNo, progress, String(req.body.journal || ''), req.params.id, cls.id]
@@ -572,23 +562,9 @@ router.post('/:classId/import', upload.single('file'), async (req: Request, res:
   }
 });
 
-function findSourceFile(root: string, filename: string): string {
-  if (!root || !filename || !fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) return '';
-  const target = path.basename(filename).normalize('NFC');
-  const walk = (dir: string): string => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isFile() && entry.name.normalize('NFC') === target) return full;
-      if (entry.isDirectory()) { const found = walk(full); if (found) return found; }
-    }
-    return '';
-  };
-  return walk(root);
-}
-
 class MissingActivitySourceError extends Error {}
 
-function checkSourceArtifacts(artifacts: ArtifactRow[], lessonNo: number) {
+function checkSourceArtifacts(artifacts: ArtifactRow[], lessonNo: ActivityLessons) {
   const unavailable = artifacts.filter(artifact => {
     try {
       if (!artifact.filepath || !fs.statSync(artifact.filepath).isFile()) return true;
@@ -605,22 +581,56 @@ function checkSourceArtifacts(artifacts: ArtifactRow[], lessonNo: number) {
   }
 }
 
+function dailyPlans(plans: Map<number, LessonPlanRow>, lessons: ActivityLessons) {
+  const rows = lessonNumbers(lessons).map(n => plans.get(n))
+    .filter((row): row is LessonPlanRow => hasMaterials(row));
+  const paths = [...new Set(rows.flatMap(planPaths))];
+  return { rows, paths };
+}
+
 async function preflightActivitySources(
-  cls: ClassRow, targets: ActivityTarget[], plans: Awaited<ReturnType<typeof activityGenerationPlans>>, sourceFolder: string,
+  cls: ClassRow, targets: ActivityTarget[], plans: Awaited<ReturnType<typeof activityGenerationPlans>>,
+  llmSettings: LLMSettings,
 ) {
   const targetDates = new Set(targets.map(target => Number(target.activity_date_id)));
-  const dates = await queryAll<{ id: number; lesson_no: number }>(
+  const dates = await queryAll<{ id: number; lesson_no: ActivityLessons }>(
     "SELECT id,lesson_no FROM activity_dates WHERE class_id=? AND source_mode!='excel_deleted' ORDER BY activity_date", [cls.id]
   );
-  const sources = new Map<number, { artifacts: ArtifactRow[]; lessonNo: number }>();
+  const sources = new Map<number, { artifacts: ArtifactRow[]; lessonNo: ActivityLessons }>();
+  const paths = new Map<string, string>();
+  // Cache only within this request. An edited worksheet is re-read on the next run.
+  const notebooks = new Map<string, string>();
+  const { skipFirstMarkdownCell } = artifactIntroStripOptions(llmSettings);
   for (const date of dates) {
     if (!targetDates.has(date.id)) continue;
-    const filenames = [...new Set((plans.get(date.lesson_no)?.sourceFiles || '').split(',').map(value => value.trim()).filter(Boolean))];
-    const artifacts = filenames.map((filename, index) => ({
-      id: -(index + 1), filename, filepath: findSourceFile(sourceFolder, filename), mime_type: mimeType(filename),
+    const filenames = dailyPlans(plans, date.lesson_no).paths;
+    if (!filenames.length) continue;
+    for (const file of filenames) {
+      if (!paths.has(file)) paths.set(file, lessonSourcePath(file));
+      if (!paths.get(file)) {
+        throw new MissingActivitySourceError(`${date.lesson_no}차시 원본 파일의 절대경로와 읽기 권한을 확인하세요. ${file}`);
+      }
+    }
+    const artifacts: ArtifactRow[] = filenames.map((filename, index) => ({
+      id: -(index + 1), filename: path.basename(filename), mime_type: mimeType(filename),
+      filepath: paths.get(filename) || '',
     }));
     checkSourceArtifacts(artifacts, date.lesson_no);
-    if (artifacts.length) sources.set(date.id, { artifacts, lessonNo: date.lesson_no });
+    for (const artifact of artifacts) {
+      if (path.extname(artifact.filename).toLowerCase() !== '.ipynb') continue;
+      const { filepath } = artifact;
+      if (!notebooks.has(filepath)) {
+        try {
+          const text = extractIpynbInputText(fs.readFileSync(filepath), { skipFirstMarkdownCell, showEmptyCode: true });
+          if (!text) throw new Error('empty notebook');
+          notebooks.set(filepath, text);
+        } catch {
+          throw new MissingActivitySourceError(`${date.lesson_no}차시 원본 노트북에서 내용을 읽을 수 없습니다. 파일: ${artifact.filename}`);
+        }
+      }
+      artifact.referenceNotebookText = notebooks.get(filepath);
+    }
+    sources.set(date.id, { artifacts, lessonNo: date.lesson_no });
   }
   return sources;
 }
@@ -639,19 +649,8 @@ function summaryFromResponse(text: string): string {
 }
 
 async function activityGenerationPlans(cls: ClassRow, settings: any) {
-  let rows: Array<Pick<LessonPlanRow, 'lessonNo' | 'kind' | 'content' | 'memo' | 'prompt' | 'sourceFiles'>>;
-  if (settings.record_mode === 'excel') {
-    const filepath = resolveStoredPath(settings.source_filepath || settings.excel_path || '');
-    if (!filepath) throw new Error('연결한 일지 엑셀 파일을 찾을 수 없습니다.');
-    rows = (await WorkbookGateway.open(filepath)).readPlans();
-  } else {
-    rows = await queryAll(
-      `SELECT lesson_no AS lessonNo, kind, content, memo, prompt, source_files AS sourceFiles
-       FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=? ORDER BY sort_order,id`,
-      [cls.year, cls.semester, cls.grade, cls.subject]
-    );
-  }
-  const plans = new Map<number, typeof rows[number]>();
+  const rows = await readPlanRows(cls, settings);
+  const plans = new Map<number, LessonPlanRow>();
   for (const row of rows) if (!plans.has(row.lessonNo)) plans.set(row.lessonNo, row);
   return plans;
 }
@@ -660,65 +659,99 @@ async function activityGenerationScope(cls: ClassRow, mode: 'date' | 'semester')
   const settings = await planSettings(cls) || {};
   const plans = await activityGenerationPlans(cls, settings);
   const excludedDates = new Set<number>();
-  if (mode === 'date' && [...plans.values()].some(plan => plan.kind === '제외')) {
-    const dates = await queryAll<{ id: number; lesson_no: number }>(
+  if (mode === 'date') {
+    const dates = await queryAll<{ id: number; lesson_no: ActivityLessons }>(
       "SELECT id,lesson_no FROM activity_dates WHERE class_id=? AND source_mode!='excel_deleted'", [cls.id]
     );
-    for (const date of dates) if (plans.get(date.lesson_no)?.kind === '제외') excludedDates.add(date.id);
+    for (const date of dates) if (!dailyPlans(plans, date.lesson_no).rows.length) excludedDates.add(date.id);
   }
   return { settings, plans, excludedDates };
 }
 
+const DAILY_ACTIVITY_INSTRUCTIONS = `[자료 구성 및 작성 지침]
+
+공통 기준, 종류별 기준, 차시별 프롬프트, 수업 일지와 함께
+차시별 수업 자료와 학생 산출물이 제공된다.
+
+수업 자료는 그날 수업에서 다룬 자료의 목록이며, 각각 활동 종류가 표시되어 있다.
+학생 산출물마다 대응하는 수업 자료를 찾아, 표시된 종류의 기준을 적용한다.
+- 파일이 제공된 수업 자료는 파일 내용으로 대응하는 학생 산출물을 찾고, 그 내용과 견주어 쓴다.
+- 파일을 제공하지 않은 수업 자료는 진도, 내용, 수업 일지로 대응하는 학생 산출물을 찾고, 학생 산출물만으로 쓴다.
+한 수업 자료에 대응하는 학생 산출물이 여러 개이면 함께 보고 하나로 쓴다.
+같은 수업 자료가 여러 차시에 나오면 하나로 보고 한 번만 쓴다.
+기록할 활동은 수업 자료가 정한다. 학생 산출물에 다른 활동이 섞여 있으면 참고하지 않고, 기록에서 언급하지도 않는다.
+대응하는 수업 자료와 비교하여 학생이 실제로 작성한 부분을 판단하고, 그 부분을 학생의 수행으로 쓴다. 문제를 해결한 코드와 답은 수업 자료와 같아도 학생의 수행이며, 비어 있는 부분은 수행하지 않은 것이다.
+
+공통 기준과 종류별 기준을 따르고, 차시별 프롬프트가 이와 다르면 차시별 프롬프트를 따른다.
+진도와 수업 일지는 그날의 활동을 파악하는 자료로 쓴다.`;
+
 async function buildDailyActivityPrompt(
-  classId: number, studentId: number, dateId: number,
+  classId: number, student: StudentRow & { personal_num?: string }, dateId: number,
   { settings, plans }: Awaited<ReturnType<typeof activityGenerationScope>>,
   originals: ArtifactRow[], llmSettings: LLMSettings,
 ) {
-  const date = await queryOne<{ activity_date: string; lesson_no: number; progress: string; journal: string }>(
+  const date = await queryOne<{ activity_date: string; lesson_no: ActivityLessons; progress: string; journal: string }>(
     "SELECT activity_date,lesson_no,progress,journal FROM activity_dates WHERE id=? AND class_id=? AND source_mode!='excel_deleted'",
     [dateId, classId],
   );
   if (!date) throw new Error('수업 날짜를 찾을 수 없습니다.');
-  const plan = plans.get(Number(date.lesson_no));
-  const kindPrompt = plan?.kind === '실습' ? settings.practice_prompt
-    : plan?.kind === '탐구' ? settings.inquiry_prompt
-      : plan?.kind === '개념' ? settings.concept_prompt : settings.other_prompt;
+  const { rows, paths } = dailyPlans(plans, date.lesson_no);
+  if (!rows.length) throw new Error('지정된 수업 자료가 없는 차시입니다.');
   const parts = [
-    settings.common_prompt || '제출물에 있는 사실만 쓰고 학생 이름과 평가·점수는 쓰지 않는다. 한국어로 쓴다.',
-    kindPrompt || '',
-    plan?.prompt ? `[차시 추가 요청]\n${plan.prompt}` : '',
-    `[수업 날짜]\n${date.activity_date} · ${date.lesson_no}차시`,
-    `[차시 계획]\n내용: ${plan?.content || '미기록'}\n메모: ${plan?.memo || '미기록'}`,
-    `[해당 날짜의 수업 진행]\n진도: ${date.progress || '미기록'}\n일지: ${date.journal || '미기록'}`,
-  ].filter(Boolean);
+    DAILY_ACTIVITY_INSTRUCTIONS,
+    `[공통 기준]\n${settings.common_prompt || DEFAULT_ACTIVITY_COMMON_PROMPT}`,
+    ...activityKindPrompts(rows, settings),
+    `[수업 날짜]\n${date.activity_date}`,
+    `[진도]\n${date.progress || '미기록'}`,
+    `[수업 일지]\n${date.journal || '미기록'}`,
+  ];
   const files = await queryAll<ArtifactRow & { original_filename: string }>(
     `SELECT id,filename,original_filename,filepath,mime_type FROM activity_files
      WHERE student_id=? AND activity_date_id=? ORDER BY uploaded_at,id`,
-    [studentId, dateId],
+    [student.id, dateId],
   );
   if (!files.length) throw new Error('학생 산출물이 없습니다.');
   checkSourceArtifacts(originals, date.lesson_no);
-  const artifacts = [
-    ...originals.map(file => ({ ...file, promptRole: '차시 교재·원본' })),
-    ...files.map(file => ({
-      ...file,
-      promptRole: '학생 제출물',
-      executionFilename: path.extname(file.filename).toLowerCase() === '.csv'
-        ? file.original_filename || undefined
-        : undefined,
-    })),
-  ];
-  const preparation = await prepareArtifactPromptContents(parts, artifacts, llmSettings);
+  const artifacts: Array<ArtifactRow | string> = [];
+  const references = new Map<string, string>();
+  for (const plan of rows) {
+    artifacts.push([
+      `[${plan.lessonNo}차시]`,
+      `진도: ${plan.progress || '미기록'}`,
+      `내용: ${plan.content || '미기록'}`,
+      plan.prompt && `프롬프트: ${plan.prompt}`,
+    ].filter(Boolean).join('\n'));
+    for (const [index, material] of planMaterials(plan).entries()) {
+      const label = `수업 자료 ${plan.lessonNo}-${index + 1}`;
+      const header = `[${label}]\n종류: ${material.kinds.join(', ')}`;
+      // Numbers are local to a lesson. Only real paths identify shared files across lessons.
+      if (!material.hasFile) {
+        artifacts.push(`${header}\n파일: 제공하지 않음`);
+        continue;
+      }
+      const previous = references.get(material.key);
+      if (previous) {
+        artifacts.push(`${header}\n파일: [${previous}]와 같은 파일`);
+        continue;
+      }
+      const original = originals[paths.indexOf(material.key)];
+      if (!original || original.filepath !== material.key) throw new MissingActivitySourceError('수업 자료가 변경되었습니다. 새로고침 후 다시 요청하세요.');
+      references.set(material.key, label);
+      artifacts.push({ ...original, referenceOnly: true, promptHeader: `${header}\n파일: 아래 내용\n` });
+    }
+  }
+  const submissions = files.map(file => ({
+    ...file,
+    executionFilename: path.extname(file.filename).toLowerCase() === '.csv'
+      ? file.original_filename || undefined
+      : undefined,
+  }));
+  const prompt = await prepareStudentPrompt({
+    systemParts: parts, materials: artifacts, submissions, settings: llmSettings,
+    task: ACTIVITY_REQUEST, sanitize: text => sanitizeStudentText(text, student),
+  });
   checkSourceArtifacts(originals, date.lesson_no);
-  if (!preparation.ok) throw new Error(preparation.error);
-  parts.push([
-    '요약문에 차시 계획과 교재·원본의 활동 내용, 해당 날짜의 일지와 진도에 기록된 실제 수업 범위, 학생 제출물로 확인되는 수행 내용을 연결해 쓴다.',
-    '수업 범위가 교재나 계획의 범위와 다르면 일지에 명시된 실제 진행 범위를 우선한다. 수행 범위나 n/m을 쓸 때는 그날 수업에서 요구한 범위를 분모로 삼는다. 수업에서 다루지 않은 부분을 미완료로 기록하지 않는다.',
-    '예를 들어 교재가 10문항이어도 그날 1~5번까지 수업했고 학생이 1~5번을 작성했다면, 그날 다룬 1~5번을 모두 작성했다고 기록한다.',
-    '일지에 범위가 없으면 진도에 명시된 범위를 참고한다. 실제 범위가 확인되지 않으면 계획 전체를 수업했다고 가정하거나 완료율을 추정하지 않고, 제출물로 확인되는 수행 범위만 쓴다.',
-    '다시 제출한 내용이 있으면 달라진 점을 먼저 쓴다.',
-  ].join('\n'));
-  return { parts, attachments: preparation.attachments, fileIds: files.map(file => Number(file.id)) };
+  return { prompt, fileIds: files.map(file => Number(file.id)) };
 }
 
 async function buildSemesterActivityPrompt(
@@ -727,7 +760,7 @@ async function buildSemesterActivityPrompt(
 ): Promise<string[]> {
   const records = (await queryAll<{
     activity_date: string;
-    lesson_no: number;
+    lesson_no: ActivityLessons;
     progress: string;
     journal: string;
     summary: string;
@@ -746,7 +779,7 @@ async function buildSemesterActivityPrompt(
      LEFT JOIN activity_reflections r ON r.activity_date=d.activity_date AND r.student_id=?
      WHERE d.class_id=? AND d.source_mode!='excel_deleted' ORDER BY d.activity_date`,
     [studentId, studentId, studentId, classId],
-  )).filter(row => plans.get(Number(row.lesson_no))?.kind !== '제외');
+  )).filter(row => dailyPlans(plans, row.lesson_no).rows.length > 0);
   if (!records.some(row => row.summary || row.observation || row.is_absent || row.plus_text || row.minus_text || row.interesting_text)) {
     throw new Error('종합할 활동 기록이 없습니다.');
   }
@@ -773,7 +806,7 @@ router.post('/:classId/generate', async (req, res) => {
     const mode = req.body.mode === 'semester' ? 'semester' : 'date';
     const requestedTargets = Array.isArray(req.body.targets) ? req.body.targets : [];
     const generationScope = await activityGenerationScope(cls, mode);
-    const { settings: subjectSettings, plans, excludedDates } = generationScope;
+    const { plans, excludedDates } = generationScope;
     const requested: ActivityTarget[] = mode === 'semester'
       ? requestedTargets.map((item: any) => ({ student_id: Number(item.studentId) }))
       : requestedTargets.length
@@ -781,8 +814,10 @@ router.post('/:classId/generate', async (req, res) => {
         : [];
     const targets = requested.filter(target => !excludedDates.has(Number(target.activity_date_id)));
     if (!targets.length) return res.status(400).json({ error: '생성할 활동 기록 셀이 없습니다.' });
-    const sources = mode === 'date' ? await preflightActivitySources(cls, targets, plans, subjectSettings.source_folder || '') : undefined;
     const llmSettings = await getLLMSettings();
+    const sources = mode === 'date'
+      ? await preflightActivitySources(cls, targets, plans, llmSettings)
+      : undefined;
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -801,17 +836,16 @@ router.post('/:classId/generate', async (req, res) => {
       const activityDateId = mode === 'date' ? Number(target.activity_date_id) : 0;
       const domain = mode === 'semester' ? '__ACTIVITY_SEMESTER__' : String(activityDateId);
       try {
-        let parts: string[] = [];
-        let attachments: LLMImageAttachment[] = [];
+        let prompt: LLMPrompt;
         if (mode === 'semester') {
-          parts = await buildSemesterActivityPrompt(cls.id, student.id, generationScope);
+          const parts = await buildSemesterActivityPrompt(cls.id, student.id, generationScope);
+          prompt = sanitizeStudentText(parts.join('\n\n---\n\n'), student);
         } else {
-          ({ parts, attachments } = await buildDailyActivityPrompt(
-            cls.id, student.id, activityDateId, generationScope, sources?.get(activityDateId)?.artifacts || [], llmSettings,
+          ({ prompt } = await buildDailyActivityPrompt(
+            cls.id, student, activityDateId, generationScope, sources?.get(activityDateId)?.artifacts || [], llmSettings,
           ));
         }
-        const prompt = sanitizeStudentText(parts.join('\n\n---\n\n'), student);
-        const output = await callLLM(prompt, llmSettings, controller.signal, undefined, attachments, llmSettings.temperatures.recordsComments, undefined, {
+        const output = await callLLM(prompt, llmSettings, controller.signal, undefined, [], llmSettings.temperatures.recordsComments, undefined, {
           type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false,
         }, mode === 'semester' ? 'activityComprehensive' : 'activity');
         const summary = summaryFromResponse(output);
@@ -843,7 +877,7 @@ router.post('/:classId/batch', async (req, res) => {
     const mode = req.body.mode === 'semester' ? 'semester' : 'date';
     const requestedTargets = Array.isArray(req.body.targets) ? req.body.targets : [];
     const generationScope = await activityGenerationScope(cls, mode);
-    const { settings: subjectSettings, plans, excludedDates } = generationScope;
+    const { plans, excludedDates } = generationScope;
     const requested: ActivityTarget[] = mode === 'semester'
       ? requestedTargets.map((item: any) => ({ student_id: Number(item.studentId) }))
       : requestedTargets.length
@@ -858,9 +892,11 @@ router.post('/:classId/batch', async (req, res) => {
           );
     const targets = requested.filter(target => !excludedDates.has(Number(target.activity_date_id)));
     if (!targets.length) return res.status(400).json({ error: '생성할 활동 기록 셀이 없습니다.' });
-    const sources = mode === 'date' ? await preflightActivitySources(cls, targets, plans, subjectSettings.source_folder || '') : undefined;
     const llmSettings = await getLLMSettings();
-    if (llmSettings.provider !== 'anthropic') return res.status(400).json({ error: 'Claude 공급자에서만 배치 요청을 사용할 수 있습니다.' });
+    const sources = mode === 'date'
+      ? await preflightActivitySources(cls, targets, plans, llmSettings)
+      : undefined;
+    if (llmSettings.provider !== 'anthropic') return res.status(400).json({ error: '현재 선택한 AI 공급자는 배치 요청을 지원하지 않습니다.' });
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -888,20 +924,19 @@ router.post('/:classId/batch', async (req, res) => {
       const activityDateId = mode === 'date' ? Number(target.activity_date_id) : undefined;
       const resultDomain = mode === 'semester' ? '__ACTIVITY_SEMESTER__' : String(activityDateId || '');
       try {
-        let parts: string[] = [];
-        let attachments: LLMImageAttachment[] = [];
+        let prompt: LLMPrompt;
         let fileIds: number[] = [];
         if (mode === 'semester') {
-          parts = await buildSemesterActivityPrompt(cls.id, student.id, generationScope);
+          const parts = await buildSemesterActivityPrompt(cls.id, student.id, generationScope);
+          prompt = sanitizeStudentText(parts.join('\n\n---\n\n'), student);
         } else {
           const dateId = Number(activityDateId);
-          ({ parts, attachments, fileIds } = await buildDailyActivityPrompt(
-            cls.id, student.id, dateId, generationScope, sources?.get(dateId)?.artifacts || [], llmSettings,
+          ({ prompt, fileIds } = await buildDailyActivityPrompt(
+            cls.id, student, dateId, generationScope, sources?.get(dateId)?.artifacts || [], llmSettings,
           ));
         }
-        const prompt = sanitizeStudentText(parts.join('\n\n---\n\n'), student);
         const customId = `activity_${student.id}_${mode}_${activityDateId || 0}_${index}`;
-        requests.push({ custom_id: customId, params: buildAnthropicMessageParams(prompt, llmSettings, attachments, llmSettings.temperatures.recordsComments, undefined, {
+        requests.push({ custom_id: customId, params: buildAnthropicMessageParams(prompt, llmSettings, [], llmSettings.temperatures.recordsComments, undefined, {
           type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false,
         }, mode === 'semester' ? 'activityComprehensive' : 'activity') });
         requestMeta.push({ customId, studentId: student.id, studentName: student.name, activityDateId, fileIds, mode });

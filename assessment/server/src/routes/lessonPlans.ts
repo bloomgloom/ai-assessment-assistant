@@ -5,11 +5,12 @@ import crypto from 'crypto';
 import multer from 'multer';
 import ExcelJS from 'exceljs';
 import { execute, queryAll, queryOne, transaction } from '../services/db';
-import { WorkbookGateway, type JournalClassroom, type LessonPlanRow } from '../services/lessonPlanExcel';
+import { WorkbookGateway, planValues, type JournalClassroom, type LessonPlanRow } from '../services/lessonPlanExcel';
 import { decodeUploadFilename } from '../services/filename';
 import { ensureDir, EVALUATION_DOMAINS_DIR, moveFileToTrash, resolveStoredPath, toStoredPath } from '../services/storage';
 import { treeBackupFilename } from '../services/backupFilename';
-import { normalizeActivityKind } from '../services/activityRules';
+import { DEFAULT_ACTIVITY_COMMON_PROMPT, DEFAULT_APPLICATION_PROMPT, PLAN_HEADERS, SOURCE_FIELDS, sourceFields, planPaths } from '../services/activityRules';
+import { lessonSourcePath } from '../services/lessonSourcePath';
 
 const router = Router();
 const LESSON_PLAN_UPLOAD_DIR = path.join(EVALUATION_DOMAINS_DIR, 'lesson-plans');
@@ -42,11 +43,12 @@ function validScope(value: Scope): boolean {
 }
 
 const DEFAULTS = {
-  record_mode: 'app', excel_path: '', source_folder: '',
+  record_mode: 'app', excel_path: '',
   source_filename: '', source_filepath: '',
-  common_prompt: '제출물에 있는 사실만 쓴다. 칭찬, 평가, 점수는 쓰지 않는다. 학생 이름을 쓰지 않는다. 한국어로 쓴다.',
+  common_prompt: DEFAULT_ACTIVITY_COMMON_PROMPT,
   practice_prompt: '원본과 비교해 진행도를 n/m으로 쓴다. 마지막으로 완료한 단계, 결과가 없거나 오류가 있는 단계, 원본에서 바꾼 부분을 쓴다.',
   inquiry_prompt: '질문, 사용한 데이터와 방법, 결과를 2~3문장으로 쓴다. 다시 제출한 경우 달라진 점을 먼저 쓴다.',
+  application_prompt: DEFAULT_APPLICATION_PROMPT,
   concept_prompt: '1문장으로 쓴다. 제출물이 없으면 "제출물 없음"이라고 쓴다.',
   other_prompt: '1문장으로 쓴다.',
   comprehensive_prompt: '학기 전체의 활동 요약, 관찰, 성찰을 바탕으로 반복되는 관심, 시도, 변화와 구체적인 사실을 간결하게 종합한다. 학생 이름과 평가·점수는 쓰지 않는다.',
@@ -92,20 +94,26 @@ export async function readPlanRows(value: Scope, providedSettings?: any): Promis
     }
     return (await WorkbookGateway.open(filepath)).readPlans();
   }
-  const stored = await queryAll<any>(
-    `SELECT id,lesson_no,progress,content,memo,kind,source_files,prompt
+  return queryAll<LessonPlanRow>(
+    `SELECT id,lesson_no AS lessonNo,progress,content,prompt,${SOURCE_FIELDS.join(',')}
      FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=? ORDER BY sort_order,id`,
     [value.year, value.semester, value.grade, value.subject]
   );
-  return stored.map(row => ({ id: row.id, lessonNo: row.lesson_no, progress: row.progress, content: row.content,
-    memo: row.memo, kind: row.kind, sourceFiles: row.source_files, prompt: row.prompt }));
 }
 
-function addPlanSheet(workbook: ExcelJS.Workbook, rows: LessonPlanRow[]) {
-  const plans = workbook.addWorksheet('진도');
-  plans.addRow(['차시', '진도', '내용', '메모', '종류', '산출물', '프롬프트']);
-  rows.forEach(row => plans.addRow([row.lessonNo, row.progress, row.content, row.memo, row.kind, row.sourceFiles, row.prompt]));
-  return plans;
+async function replacePlanRows(value: Scope, rows: LessonPlanRow[]) {
+  const args = [value.year, value.semester, value.grade, value.subject];
+  await execute('DELETE FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=?', args);
+  for (const [index, row] of rows.entries()) {
+    const fields = sourceFields(SOURCE_FIELDS.map(field => row[field]));
+    const values = [String(row.id || crypto.randomUUID()), ...args,
+      Math.max(1, Math.trunc(Number(row.lessonNo || 1))), String(row.progress || ''), String(row.content || ''),
+      String(row.prompt || ''), ...SOURCE_FIELDS.map(field => fields[field]), index];
+    await execute(
+      `INSERT INTO lesson_plans(id,year,semester,grade,subject,lesson_no,progress,content,prompt,${SOURCE_FIELDS.join(',')},sort_order)
+       VALUES(${values.map(() => '?').join(',')})`, values
+    );
+  }
 }
 
 router.get('/subjects', async (_req, res) => {
@@ -214,88 +222,28 @@ router.put('/settings/:subject', async (req, res) => {
   const next = { ...DEFAULTS, ...req.body, record_mode: mode };
   await execute(
     `INSERT INTO subject_plan_settings(
-       year,semester,grade,subject,record_mode,excel_path,source_folder,common_prompt,
-       practice_prompt,inquiry_prompt,concept_prompt,other_prompt,comprehensive_prompt,record_chat,comprehensive_chat,updated_at
+       year,semester,grade,subject,record_mode,excel_path,common_prompt,
+       practice_prompt,inquiry_prompt,application_prompt,concept_prompt,other_prompt,comprehensive_prompt,record_chat,comprehensive_chat,updated_at
      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))
      ON CONFLICT(year,semester,grade,subject) DO UPDATE SET
        record_mode=excluded.record_mode,
-       source_folder=excluded.source_folder, common_prompt=excluded.common_prompt,
-       practice_prompt=excluded.practice_prompt, inquiry_prompt=excluded.inquiry_prompt,
+       common_prompt=excluded.common_prompt,
+       practice_prompt=excluded.practice_prompt, inquiry_prompt=excluded.inquiry_prompt, application_prompt=excluded.application_prompt,
        concept_prompt=excluded.concept_prompt, other_prompt=excluded.other_prompt,
        comprehensive_prompt=excluded.comprehensive_prompt, record_chat=excluded.record_chat,
        comprehensive_chat=excluded.comprehensive_chat,
        updated_at=datetime('now')`,
     [value.year, value.semester, value.grade, value.subject, mode, String(next.excel_path || ''),
-      String(next.source_folder || ''), String(next.common_prompt || ''), String(next.practice_prompt || ''),
-      String(next.inquiry_prompt || ''), String(next.concept_prompt || ''), String(next.other_prompt || ''),
+      String(next.common_prompt || ''), String(next.practice_prompt || ''),
+      String(next.inquiry_prompt || ''), String(req.body.application_prompt ?? current.application_prompt), String(next.concept_prompt || ''), String(next.other_prompt || ''),
       String(next.comprehensive_prompt || ''), String(next.record_chat || '[]'), String(next.comprehensive_chat || '[]')]
   );
   res.json(await readSettings(value));
 });
 
-function missingSourceFiles(rows: LessonPlanRow[], sourceFolder: string): string[] {
-  if (!sourceFolder) return [];
-  const required = [...new Set(rows.flatMap(row => row.sourceFiles.split(',').map(value => value.trim()).filter(Boolean)))];
-  if (!required.length || !fs.statSync(sourceFolder, { throwIfNoEntry: false })?.isDirectory()) return required;
-  const names = new Set<string>();
-  const walk = (dir: string) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else names.add(entry.name.normalize('NFC'));
-    }
-  };
-  walk(sourceFolder);
-  return required.filter(name => !names.has(path.basename(name).normalize('NFC')));
+function missingSourceFiles(rows: LessonPlanRow[]): string[] {
+  return [...new Set(rows.flatMap(planPaths))].filter(file => !lessonSourcePath(file));
 }
-
-async function artifactSourceFolderState(value: Scope) {
-  const settings = await readSettings(value);
-  const sourceFolder = String(settings.source_folder || '');
-  const rows = await readPlanRows(value, settings);
-  return {
-    sourceFolder,
-    exists: !!sourceFolder && fs.existsSync(sourceFolder) && fs.statSync(sourceFolder).isDirectory(),
-    missingSourceFiles: missingSourceFiles(rows, sourceFolder),
-  };
-}
-
-router.get('/artifact-source-folder/:subject', async (req, res) => {
-  const value = scope(req);
-  if (!validScope(value)) return res.status(400).json({ error: '학년도, 학기, 학년, 과목이 필요합니다.' });
-  try {
-    res.json(await artifactSourceFolderState(value));
-  } catch (error) {
-    res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
-  }
-});
-
-router.put('/artifact-source-folder/:subject', async (req, res) => {
-  const value = scope(req);
-  const folderPath = path.resolve(String(req.body.folderPath || ''));
-  if (!validScope(value) || !req.body.folderPath) return res.status(400).json({ error: '과목과 산출물 원본 폴더 경로가 필요합니다.' });
-  if (!fs.existsSync(folderPath) || !fs.statSync(folderPath).isDirectory()) return res.status(400).json({ error: '선택한 산출물 원본 폴더를 찾을 수 없습니다.' });
-  const current = await readSettings(value);
-  await execute(
-    `INSERT INTO subject_plan_settings(year,semester,grade,subject,record_mode,source_folder,updated_at)
-     VALUES(?,?,?,?,?,?,datetime('now'))
-     ON CONFLICT(year,semester,grade,subject) DO UPDATE SET
-       source_folder=excluded.source_folder,updated_at=datetime('now')`,
-    [value.year, value.semester, value.grade, value.subject, current.record_mode || 'app', folderPath]
-  );
-  res.json(await artifactSourceFolderState(value));
-});
-
-router.delete('/artifact-source-folder/:subject', async (req, res) => {
-  const value = scope(req);
-  if (!validScope(value)) return res.status(400).json({ error: '학년도, 학기, 학년, 과목이 필요합니다.' });
-  await execute(
-    `UPDATE subject_plan_settings SET source_folder='',updated_at=datetime('now')
-     WHERE year=? AND semester=? AND grade=? AND subject=?`,
-    [value.year, value.semester, value.grade, value.subject]
-  );
-  res.json({ sourceFolder: '', exists: false, missingSourceFiles: [] });
-});
 
 router.get('/plans/:subject', async (req, res) => {
   const value = scope(req);
@@ -310,7 +258,7 @@ router.get('/plans/:subject', async (req, res) => {
     if (settings.record_mode !== 'excel') return res.status(400).json({ error: message });
     linkError = message;
   }
-  res.json({ settings, rows, linkError, missingSourceFiles: rows.length ? missingSourceFiles(rows, settings.source_folder) : [] });
+  res.json({ settings, rows, linkError, missingSourceFiles: rows.length ? missingSourceFiles(rows) : [] });
 });
 
 router.put('/plans/:subject', async (req, res) => {
@@ -318,20 +266,13 @@ router.put('/plans/:subject', async (req, res) => {
   if (!validScope(value) || !Array.isArray(req.body.rows)) return res.status(400).json({ error: '저장할 계획이 필요합니다.' });
   const settings = await readSettings(value);
   if (settings.record_mode !== 'app') return res.status(400).json({ error: '엑셀 모드에서는 앱에서 계획을 수정할 수 없습니다.' });
-  const rows = req.body.rows as any[];
-  await transaction(async () => {
-    await execute('DELETE FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=?', [value.year, value.semester, value.grade, value.subject]);
-    for (const [index, row] of rows.entries()) {
-      const kind = normalizeActivityKind(row.kind);
-      await execute(
-        `INSERT INTO lesson_plans(id,year,semester,grade,subject,lesson_no,progress,content,memo,kind,source_files,prompt,sort_order,updated_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))`,
-        [String(row.id || crypto.randomUUID()), value.year, value.semester, value.grade, value.subject,
-          Math.max(1, Math.trunc(Number(row.lessonNo || 1))), String(row.progress || ''), String(row.content || ''), String(row.memo || ''),
-          kind, String(row.sourceFiles || ''), String(row.prompt || ''), index]
-      );
-    }
-  });
+  if (req.body.rows.some((row: LessonPlanRow) => !row || SOURCE_FIELDS.some(field => typeof row[field] !== 'string'))) {
+    return res.status(400).json({ error: '차시별 산출물 열을 확인하세요.' });
+  }
+  if (req.body.rows.some((row: LessonPlanRow) => planPaths(row).some(file => !path.isAbsolute(file)))) {
+    return res.status(400).json({ error: '수업 자료에는 파일의 절대경로나 1 이상의 정수 번호를 입력하세요.' });
+  }
+  await transaction(() => replacePlanRows(value, req.body.rows));
   res.json({ ok: true });
 });
 
@@ -372,7 +313,7 @@ router.get('/export/journal', async (req, res) => {
       for (const date of dates) {
         const observations = await queryAll<any>('SELECT student_id,is_absent,note FROM activity_observations WHERE activity_date_id=?', [date.id]);
         journalDates.push({
-          date: String(date.activity_date), lessonNo: Number(date.lesson_no), progress: String(date.progress || ''), journal: String(date.journal || ''),
+          date: String(date.activity_date), lessonNo: date.lesson_no, progress: String(date.progress || ''), journal: String(date.journal || ''),
           observations: new Map(observations.map(item => [Number(item.student_id), { isAbsent: !!item.is_absent, note: String(item.note || '') }])),
         });
       }
@@ -396,32 +337,19 @@ router.get('/backup/export', async (req, res) => {
   const value = scope(req);
   if (!validScope(value)) return res.status(400).json({ error: '과목 정보가 필요합니다.' });
   const settings = await readSettings(value);
-  let rows: LessonPlanRow[] = [];
-  if (settings.record_mode === 'excel') {
-    const filepath = resolveStoredPath(settings.source_filepath || settings.excel_path || '');
-    if (filepath && fs.existsSync(filepath)) rows = (await WorkbookGateway.open(filepath)).readPlans();
-  } else {
-    const stored = await queryAll<any>(
-      `SELECT id,lesson_no,progress,content,memo,kind,source_files,prompt
-       FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=? ORDER BY sort_order,id`,
-      [value.year, value.semester, value.grade, value.subject]
-    );
-    rows = stored.map(row => ({ id: row.id, lessonNo: row.lesson_no, progress: row.progress, content: row.content,
-      memo: row.memo, kind: row.kind, sourceFiles: row.source_files, prompt: row.prompt }));
-  }
-
+  const rows = await readPlanRows(value, settings);
   const workbook = new ExcelJS.Workbook();
   const info = workbook.addWorksheet('기본정보');
   info.addRow(['학년도', '학기', '학년', '과목']);
   info.addRow([value.year, value.semester, value.grade, value.subject]);
   const plans = workbook.addWorksheet('차시계획');
-  plans.addRow(['ID', '차시', '진도', '내용', '메모', '종류', '산출물', '프롬프트']);
-  rows.forEach(row => plans.addRow([row.id, row.lessonNo, row.progress, row.content, row.memo, row.kind, row.sourceFiles, row.prompt]));
+  plans.addRow(['ID', ...PLAN_HEADERS]);
+  rows.forEach(row => plans.addRow([row.id, ...planValues(row)]));
   const records = workbook.addWorksheet('기록기준');
   records.addRow(['구분', '기준']);
   records.addRows([
     ['공통', settings.common_prompt], ['실습', settings.practice_prompt], ['탐구', settings.inquiry_prompt],
-    ['개념', settings.concept_prompt], ['기타', settings.other_prompt],
+    ['응용', settings.application_prompt], ['개념', settings.concept_prompt], ['기타', settings.other_prompt],
   ]);
   const comprehensive = workbook.addWorksheet('종합기준');
   comprehensive.addRow(['구분', '기준']);
@@ -452,19 +380,20 @@ router.post('/backup/upload', upload.single('file'), async (req, res) => {
     const comprehensiveSheet = workbook.getWorksheet('종합기준');
     if (!planSheet || !recordSheet || !comprehensiveSheet) throw new Error('수업 계획 백업 파일 형식이 아닙니다.');
 
+    if (PLAN_HEADERS.some((name, index) => planSheet.getCell(1, index + 2).text !== name)) {
+      throw new Error('차시계획 시트의 열 구성을 확인하세요.');
+    }
     const plans: LessonPlanRow[] = [];
     for (let rowNumber = 2; rowNumber <= planSheet.rowCount; rowNumber += 1) {
       const row = planSheet.getRow(rowNumber);
       const lessonNo = Math.trunc(Number(row.getCell(2).value || 0));
       if (!lessonNo) continue;
-      const kindValue = workbookCellText(row.getCell(6).value);
       plans.push({
         id: workbookCellText(row.getCell(1).value) || crypto.randomUUID(),
         lessonNo,
         progress: workbookCellText(row.getCell(3).value), content: workbookCellText(row.getCell(4).value),
-        memo: workbookCellText(row.getCell(5).value),
-        kind: normalizeActivityKind(kindValue),
-        sourceFiles: workbookCellText(row.getCell(7).value), prompt: workbookCellText(row.getCell(8).value),
+        prompt: workbookCellText(row.getCell(5).value),
+        ...sourceFields(SOURCE_FIELDS.map((_, i) => workbookCellText(row.getCell(i + 6).value))),
       });
     }
     const prompts: Record<string, string> = {};
@@ -475,28 +404,18 @@ router.post('/backup/upload', upload.single('file'), async (req, res) => {
     const current = await readSettings(value);
     await transaction(async () => {
       await execute(
-        `INSERT INTO subject_plan_settings(year,semester,grade,subject,record_mode,common_prompt,practice_prompt,inquiry_prompt,concept_prompt,other_prompt,comprehensive_prompt,updated_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,datetime('now'))
+        `INSERT INTO subject_plan_settings(year,semester,grade,subject,record_mode,common_prompt,practice_prompt,inquiry_prompt,application_prompt,concept_prompt,other_prompt,comprehensive_prompt,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))
          ON CONFLICT(year,semester,grade,subject) DO UPDATE SET
            common_prompt=excluded.common_prompt,practice_prompt=excluded.practice_prompt,
-           inquiry_prompt=excluded.inquiry_prompt,concept_prompt=excluded.concept_prompt,
+           inquiry_prompt=excluded.inquiry_prompt, application_prompt=excluded.application_prompt, concept_prompt=excluded.concept_prompt,
            other_prompt=excluded.other_prompt,comprehensive_prompt=excluded.comprehensive_prompt,updated_at=datetime('now')`,
         [value.year, value.semester, value.grade, value.subject, current.record_mode,
           prompts['공통'] ?? current.common_prompt, prompts['실습'] ?? current.practice_prompt,
-          prompts['탐구'] ?? current.inquiry_prompt, prompts['개념'] ?? current.concept_prompt,
+          prompts['탐구'] ?? current.inquiry_prompt, prompts['응용'] ?? current.application_prompt, prompts['개념'] ?? current.concept_prompt,
           prompts['기타'] ?? current.other_prompt, comprehensivePrompt || current.comprehensive_prompt]
       );
-      if (current.record_mode !== 'excel') {
-        await execute('DELETE FROM lesson_plans WHERE year=? AND semester=? AND grade=? AND subject=?', [value.year, value.semester, value.grade, value.subject]);
-        for (const [index, row] of plans.entries()) {
-          await execute(
-            `INSERT INTO lesson_plans(id,year,semester,grade,subject,lesson_no,progress,content,memo,kind,source_files,prompt,sort_order,updated_at)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))`,
-            [row.id, value.year, value.semester, value.grade, value.subject, row.lessonNo, row.progress, row.content,
-              row.memo, row.kind, row.sourceFiles, row.prompt, index]
-          );
-        }
-      }
+      if (current.record_mode !== 'excel') await replacePlanRows(value, plans);
     });
     res.json({ ok: true, importedPlans: current.record_mode === 'excel' ? 0 : plans.length });
   } catch (error) {

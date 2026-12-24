@@ -777,7 +777,7 @@ export function useRecordsPage() {
   const handleStartClaudeSpellcheckBatch = async () => {
     if (!selectedClass) return;
     if (llmProvider !== 'anthropic') {
-      alert('Claude 배치는 LLM 공급자가 Anthropic (Claude)일 때만 사용할 수 있습니다.');
+      alert('현재 선택한 AI 공급자는 배치 요청을 지원하지 않습니다.');
       return;
     }
     const targetStudents = selectedStudents.length > 0 ? selectedStudents : students;
@@ -791,13 +791,13 @@ export function useRecordsPage() {
       alert('교정할 세특 내용이 없습니다.');
       return;
     }
-    if (!confirm(`${items.length}명 대상 교정 Claude 배치 요청을 실행하시겠습니까?`)) return;
+    if (!confirm(`${items.length}명 대상 교정 배치 요청을 실행하시겠습니까?`)) return;
     const submitted = await startClaudeSpellcheckBatch({
       classId: selectedClass.id,
       classLabel: `${selectedClass.year}학년도 ${selectedClass.semester}학기 ${selectedClass.grade}학년 ${selectedClass.subject} ${selectedClass.room}`,
       items,
     });
-    if (!submitted) alert('교정 Claude 배치 요청을 제출하지 못했습니다.');
+    if (!submitted) alert('교정 배치 요청을 제출하지 못했습니다.');
   };
 
   const applySpellcheckResult = async (studentId: number) => {
@@ -1073,14 +1073,14 @@ export function useRecordsPage() {
       return;
     }
     if (llmProvider !== 'anthropic') {
-      alert('Claude 배치는 LLM 공급자가 Anthropic (Claude)일 때만 사용할 수 있습니다.');
+      alert('현재 선택한 AI 공급자는 배치 요청을 지원하지 않습니다.');
       return;
     }
     const tasks = selectedGenerationTasks();
     if (!tasks.length) return;
     const targetStudents = selectedStudents.length > 0 ? selectedStudents : students;
     const label = tasks.map(task => task.label).join('/');
-    if (!confirm(`${targetStudents.length}명 대상 ${label} Claude 배치 요청을 실행하시겠습니까?`)) return;
+    if (!confirm(`${targetStudents.length}명 대상 ${label} 배치 요청을 실행하시겠습니까?`)) return;
     for (const task of tasks) {
       await runGenerateRequest(task.type, task.domain, true);
     }
@@ -1918,8 +1918,14 @@ export function useRecordsPage() {
                             history={{ classId: selectedClass.id, studentId: s.id, kind: 'activity-comprehensive', scope: '', field: 'text', label: `${s.name} · 활동 종합` }}
                             className={`group relative align-top p-1 border-r bg-amber-50/20 text-sm text-gray-700 ${findTargetClass}`}
                             style={{ width: activityWidth, minWidth: activityWidth, height: rowTextareaHeight + RECORD_ROW_CELL_PADDING }}>
-                            <div className="absolute inset-1 overflow-auto whitespace-pre-wrap rounded p-1">
-                              {activitySummaries[s.id] || ''}
+                            <div className="absolute inset-1">
+                              <textarea
+                                className="block h-full w-full resize-none overflow-auto whitespace-pre-wrap rounded bg-transparent p-1"
+                                aria-label={`${s.name} 활동`}
+                                value={activitySummaries[s.id] || ''}
+                                readOnly
+                                tabIndex={-1}
+                              />
                             </div>
                             {renderCellResizeHandles(s.id, '_activity', 280)}
                           </ContentHistoryCell>

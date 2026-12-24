@@ -1,7 +1,7 @@
 import { useState, type ComponentProps } from 'react';
-import { AlertCircle, GripVertical, Trash2 } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import { CriteriaEditorPanel } from '../../components/common/CriteriaEditorPanel';
-import { Tooltip } from '../../components/common/Tooltip';
+import { CriteriaCard } from '../../components/common/CriteriaItemCard';
 import type { SubjectDomainRow } from './types';
 
 interface SubjectDomainsPanelProps {
@@ -53,12 +53,31 @@ export function SubjectDomainsPanel({
           const ratioInvalid = invalidRatio && (type === '지필' || type === '수행');
           const inputClass = 'input h-9 min-w-0 px-2 py-0 text-sm disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-50 disabled:text-gray-700';
           const types = locked ? [type] : uploaded ? ['기록'] : ['지필', '수행', '기록'];
-          const itemName = row.name || '평가 영역';
           const editablePosition = editableIndices.indexOf(index);
           const dragTarget = drag?.target === index && draggedIndex !== index && draggedIndex >= 0;
 
-          return <article key={row.id ?? index}
-            className={`space-y-3 rounded-lg border bg-white p-3 ${dragTarget ? 'border-blue-400 ring-1 ring-blue-200' : 'border-gray-200'} ${draggedIndex === index ? 'opacity-60' : ''}`}
+          return <CriteriaCard
+            key={row.id ?? index}
+            nameLabel="영역명"
+            removeLabel="영역 삭제"
+            title={row.name || ''}
+            onTitleChange={locked ? undefined : name => onUpdate(index, { name })}
+            onRemove={locked ? undefined : () => onRemove(index)}
+            draggable={!locked && editableIndices.length > 1}
+            dragActive={draggedIndex === index}
+            dragOver={dragTarget}
+            onDragStart={event => {
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('application/x-assessment-domain', String(index));
+              setDrag({ row, target: null });
+            }}
+            onDragEnd={() => setDrag(null)}
+            onMoveKeyDown={event => {
+              if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+              event.preventDefault();
+              const target = editableIndices[editablePosition + (event.key === 'ArrowUp' ? -1 : 1)];
+              if (target !== undefined) onMove(index, target);
+            }}
             onDragOver={event => {
               if (!drag || draggedIndex < 0) return;
               if (locked) {
@@ -101,41 +120,7 @@ export function SubjectDomainsPanel({
                   onChange={event => onUpdate(index, { max_score: event.target.value })} />}
               </label>
             </div>
-            <div className="flex items-end gap-2.5 border-t border-gray-100 pt-3">
-              <label className={`${fieldClass} flex-1`}>
-                영역명
-                <input type="text" value={row.name || ''} title={row.name || undefined} disabled={locked} className={inputClass}
-                  onChange={event => onUpdate(index, { name: event.target.value })} />
-              </label>
-              <div className="flex h-9 shrink-0 items-center gap-0.5">
-                {!locked && <Tooltip content="드래그하거나 위·아래 방향키로 순서 변경" align="end">
-                  <button type="button" aria-label={`${itemName} 순서 변경`} disabled={editableIndices.length < 2}
-                    className="cursor-grab rounded p-1.5 text-gray-600 enabled:hover:bg-gray-100 active:cursor-grabbing disabled:cursor-default disabled:text-gray-300"
-                    draggable={editableIndices.length > 1}
-                    onDragStart={event => {
-                      event.dataTransfer.effectAllowed = 'move';
-                      event.dataTransfer.setData('application/x-assessment-domain', String(index));
-                      setDrag({ row, target: null });
-                    }}
-                    onDragEnd={() => setDrag(null)}
-                    onKeyDown={event => {
-                      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-                      event.preventDefault();
-                      const target = editableIndices[editablePosition + (event.key === 'ArrowUp' ? -1 : 1)];
-                      if (target !== undefined) onMove(index, target);
-                    }}>
-                    <GripVertical size={15} aria-hidden="true" />
-                  </button>
-                </Tooltip>}
-                <Tooltip content={locked ? '엑셀에서 불러온 영역은 삭제할 수 없습니다' : '영역 삭제'} align="end">
-                  <button type="button" aria-label={`${itemName} 삭제`} disabled={locked}
-                    className="rounded p-1.5 text-red-600 enabled:hover:bg-red-50 disabled:text-gray-300" onClick={() => onRemove(index)}>
-                    <Trash2 size={15} aria-hidden="true" />
-                  </button>
-                </Tooltip>
-              </div>
-            </div>
-          </article>;
+          </CriteriaCard>;
         })}
       </>,
     }}

@@ -6,11 +6,11 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { LLMImageAttachment } from './llm';
 import { SerialTaskQueue } from './serialTaskQueue';
-import { ensureDir, storagePath } from './storage';
+import { ensureDir, storagePath, LOG_DIR } from './storage';
 
 const execFileAsync = promisify(execFile);
 const artifactExecutionQueue = new SerialTaskQueue();
-const NOTEBOOK_CACHE_VERSION = 6;
+const NOTEBOOK_CACHE_VERSION = 7;
 const notebookCacheDir = storagePath('cache', 'artifact-execution');
 
 export interface EvidenceArtifact {
@@ -38,12 +38,14 @@ interface PythonRunResult {
 
 interface NotebookEvidenceResult {
   text: string;
-  attachments: LLMImageAttachment[];
+  attachments: Array<LLMImageAttachment & { cell?: number; origin?: string }>;
+  omittedImages?: string[];
   executionSucceeded: boolean;
   executionError?: string;
 }
 
 interface NotebookEvidenceOptions {
+  structured?: boolean;
   skipFirstMarkdownCell?: boolean;
   executionKind?: 'notebook' | 'python-script';
 }
@@ -469,7 +471,7 @@ export async function buildTabularDataEvidence(artifact: EvidenceArtifact): Prom
     if (!result.ok) {
       return `[데이터 요약 evidence]\npandas 요약 생성 실패: ${result.error || 'unknown error'}`;
     }
-    return `[데이터 요약 evidence: pandas]\n원본 CSV/XLSX 전체는 토큰 절약을 위해 전송하지 않고 아래 요약만 제공합니다.\nreader_used_for_summary는 서버가 요약 생성을 위해 성공적으로 사용한 읽기 방식이며, 원본 CSV의 확정 인코딩 판정이 아닙니다.\nCSV 인코딩 채점이 필요한 경우에는 encoding_probe를 우선 근거로 사용하세요. 다만 likely_encoding이 ascii-compatible 또는 ambiguous이면 인코딩만으로 감점하지 말고 코드 실행 가능성과 결과를 함께 판단하세요.\n\`\`\`json\n${truncate(JSON.stringify(result, null, 2), 22000)}\n\`\`\``;
+    return `[데이터 요약 evidence: pandas]\n아래 요약은 원본 CSV/XLSX의 주요 정보를 담고 있습니다.\nreader_used_for_summary는 서버가 요약을 생성할 때 사용한 읽기 방식을 나타냅니다.\nCSV 인코딩 채점이 필요한 경우에는 encoding_probe를 우선 근거로 사용하세요. likely_encoding이 ascii-compatible 또는 ambiguous이면 인코딩 판단을 보류하고 코드 실행 가능성과 결과를 함께 평가하세요.\n\`\`\`json\n${truncate(JSON.stringify(result, null, 2), 22000)}\n\`\`\``;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     return `[데이터 요약 evidence]\npandas 요약 생성 실패: ${message}`;
@@ -482,13 +484,15 @@ function copyArtifactsToWorkDir(artifacts: EvidenceArtifact[], workDir: string):
   }
 }
 
-function appendNotebookSection(lines: string[], title: string, section: any): void {
+function appendNotebookSection(lines: string[], title: string, section: any, structured = false): void {
   lines.push(`\n[${title}]`);
   lines.push(`오류 출력 셀 ${section?.error_count ?? 0}개, 이미지 출력 ${section?.image_count ?? 0}개`);
   for (const cell of section?.cells || []) {
     const label = cell.cell_type === 'markdown' ? `Markdown Cell ${cell.index}` : `Code Cell ${cell.index}`;
     lines.push(`\n[${label}]`);
-    if (cell.source) {
+    if (structured && cell.cell_type === 'code' && !String(cell.source || '').trim()) {
+      lines.push('(비어 있음)');
+    } else if (cell.source) {
       lines.push(cell.cell_type === 'code' ? `\`\`\`python\n${cell.source}\n\`\`\`` : String(cell.source));
     }
     for (const output of cell.outputs || []) {
@@ -500,25 +504,25 @@ function appendNotebookSection(lines: string[], title: string, section: any): vo
   }
 }
 
-function formatNotebookEvidence(result: any): string {
+function formatNotebookEvidence(result: any, structured = false): string {
   if (!result?.ok) {
     const lines = [
       '[노트북 실행 참고자료]',
-      '학생이 저장한 결과와 앱 재실행 결과는 참고자료이며 정답으로 간주하지 않습니다. 재실행 오류로 확인하지 못한 부분은 제출 코드와 저장 결과를 함께 검토해 판단하세요.',
+      '학생이 저장한 결과와 앱 재실행 결과를 참고자료로 활용하세요. 재실행 중 오류가 발생한 부분은 제출 코드와 저장 결과를 함께 검토해 판단하세요.',
     ];
-    if (result?.saved) appendNotebookSection(lines, '학생이 저장한 기존 ipynb 출력', result.saved);
+    if (result?.saved) appendNotebookSection(lines, '학생이 저장한 기존 ipynb 출력', result.saved, structured);
     lines.push(`\n[앱 재실행 결과 수집 실패]\n${result?.error || 'unknown error'}${result?.traceback ? `\n${truncate(result.traceback, 3000)}` : ''}`);
-    return truncate(lines.join('\n'), 42000);
+    return structured ? lines.join('\n') : truncate(lines.join('\n'), 42000);
   }
 
   const lines: string[] = [
     '[노트북 실행 참고자료]',
-    '학생이 저장한 결과와 앱 재실행 결과를 구분해 제공합니다. 두 결과는 참고자료이며 정답으로 간주하지 않습니다.',
-    '재실행 오류로 확인하지 못한 부분은 제출 코드와 저장 결과를 함께 검토하여 채점 기준에 따라 판단하세요.',
+    '학생이 저장한 결과와 앱 재실행 결과를 구분하여 수행 과정을 확인하는 참고자료로 활용하세요.',
+    '재실행 중 오류가 발생한 부분은 제출 코드와 저장 결과를 함께 검토하여 제시된 기준에 따라 판단하세요.',
   ];
-  appendNotebookSection(lines, '저장된 기존 ipynb 출력', result.saved);
-  appendNotebookSection(lines, '현재 제출 파일 기준 재실행 출력', result.rerun);
-  return truncate(lines.join('\n'), 42000);
+  appendNotebookSection(lines, '저장된 기존 ipynb 출력', result.saved, structured);
+  appendNotebookSection(lines, '현재 제출 파일 기준 재실행 출력', result.rerun, structured);
+  return structured ? lines.join('\n') : truncate(lines.join('\n'), 42000);
 }
 
 function savedNotebookFallback(filepath: string): string {
@@ -553,6 +557,84 @@ export function notebookExecutionFailure(result: any): string | null {
   return null;
 }
 
+const NOTEBOOK_IMAGE_LIMIT = 12;
+
+// Select and name outputs together. The structured renderer keeps structural lines
+// intact even for long notebooks, so truncation cannot orphan an image.
+export function selectNotebookEvidence(result: any, readImage: (filename: string) => string) {
+  const attachments: NotebookEvidenceResult['attachments'] = [];
+  const omittedImages: string[] = [];
+  const savedCells = new Set<number>();
+  const selected = { ...result };
+  for (const source of ['saved', 'rerun'] as const) {
+    const section = result?.[source];
+    if (!section || (source === 'rerun' && !result.ok)) continue;
+    const before = attachments.length;
+    const cells = section.cells.map((cell: any) => {
+      const outputs = (cell.outputs || []).flatMap((output: any) => {
+        if (output.type !== 'image') return [output];
+        if (source === 'rerun' && savedCells.has(cell.index)) return [];
+        if (attachments.length >= NOTEBOOK_IMAGE_LIMIT) {
+          omittedImages.push(`${source} Cell ${cell.index}: image limit ${NOTEBOOK_IMAGE_LIMIT}`);
+          return [];
+        }
+        let data: string;
+        try {
+          data = readImage(output.filename);
+          if (!data) throw new Error('empty image');
+        } catch {
+          omittedImages.push(`${source} Cell ${cell.index}: unreadable image`);
+          return [];
+        }
+        if (source === 'saved') savedCells.add(cell.index);
+        attachments.push({
+          filename: output.filename, cell: cell.index, mimeType: 'image/png', data,
+          origin: source === 'saved' ? '저장된 출력' : '재실행 결과',
+        });
+        return [output];
+      });
+      return { ...cell, outputs };
+    });
+    selected[source] = { ...section, cells, image_count: attachments.length - before };
+  }
+  return { text: formatNotebookEvidence(selected, true), attachments, omittedImages };
+}
+
+// A kernel timeout or missing Python runtime can leave no execution JSON.
+function savedOutputsOnFailure(filepath: string, message: string) {
+  const images = new Map<string, string>();
+  try {
+    const { cells } = JSON.parse(fs.readFileSync(filepath, 'utf8'));
+    const saved = { cells: cells.flatMap((cell: any, index: number) => {
+      if (cell.cell_type !== 'code') return [];
+      const text = (value: unknown) => Array.isArray(value) ? value.join('') : String(value ?? '');
+      const outputs = (cell.outputs || []).map((output: any, i: number) => {
+        if (output.data?.['image/png']) {
+          const filename = `saved-cell-${index+1}-image-${i+1}.png`;
+          images.set(filename, text(output.data['image/png']));
+          return { type: 'image', filename };
+        }
+        if (output.output_type === 'error') return { ...output, type: 'error', traceback: text(output.traceback) };
+        return { type: 'result', text: text(output.text ?? output.data?.['text/plain']) };
+      });
+      return [{ index: index + 1, cell_type: 'code', source: text(cell.source), outputs }];
+    }) };
+    return selectNotebookEvidence({ ok: false, error: message, saved }, name => images.get(name) || '');
+  } catch {
+    return { text: `[앱 재실행 결과 수집 실패]\n${message}`, attachments: [] };
+  }
+}
+
+export function logOmittedImages(label: string, omitted: string[]) {
+  if (!omitted.length) return;
+  const message = `${new Date().toISOString()} ${label} omitted ${omitted.length} image(s): ${omitted.join('; ')}`;
+  console.warn(message);
+  try {
+    ensureDir(LOG_DIR);
+    fs.appendFileSync(path.join(LOG_DIR, 'artifact-images.log'), message + '\n', 'utf8');
+  } catch { /* console warning remains available */ }
+}
+
 export async function buildNotebookExecutionEvidence(
   notebook: EvidenceArtifact,
   artifacts: EvidenceArtifact[],
@@ -579,18 +661,23 @@ export async function buildNotebookExecutionEvidence(
       ], 300000, { AI_ASSESSMENT_TEST_INPUT: '1' })).stdout;
       const result = parsePythonJson(stdout);
       const executionError = notebookExecutionFailure(result);
-      const attachments = fs.readdirSync(imageDir)
-        .filter((filename) => filename.toLowerCase().endsWith('.png'))
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-        .slice(0, 12)
-        .map((filename) => ({
-          filename: `${label} ${filename}`,
-          mimeType: 'image/png',
-          data: fs.readFileSync(path.join(imageDir, filename)).toString('base64'),
-        }));
+      if (options.structured && executionError && !(result as { saved?: unknown })?.saved) throw new Error(executionError);
+      const readImage = (filename: string) => {
+        if (!/^(saved|rerun)-cell-\d+-image-\d+\.png$/.test(filename)) throw new Error('Unexpected image name');
+        return fs.readFileSync(path.join(imageDir, filename)).toString('base64');
+      };
+      const rendered = options.structured
+        ? selectNotebookEvidence(result, readImage)
+        : {
+          text: formatNotebookEvidence(result),
+          attachments: fs.readdirSync(imageDir)
+            .filter(filename => filename.toLowerCase().endsWith('.png'))
+            .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+            .slice(0, NOTEBOOK_IMAGE_LIMIT)
+            .map(filename => ({ filename: `${label} ${filename}`, mimeType: 'image/png', data: readImage(filename) })),
+        };
       const evidence: NotebookEvidenceResult = {
-        text: formatNotebookEvidence(result),
-        attachments,
+        ...rendered,
         executionSucceeded: executionError === null,
         ...(executionError ? { executionError } : {}),
       };
@@ -600,8 +687,11 @@ export async function buildNotebookExecutionEvidence(
       return evidence;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
+      if (options.structured) {
+        return { ...savedOutputsOnFailure(notebook.filepath, message), executionSucceeded: false, executionError: message };
+      }
       return {
-        text: `[노트북 실행 참고자료]\n학생이 저장한 결과와 앱 재실행 결과는 참고자료이며 정답으로 간주하지 않습니다. 재실행 오류로 확인하지 못한 부분은 제출 코드와 저장 결과를 함께 검토해 판단하세요.\n${savedNotebookFallback(notebook.filepath)}\n\n[앱 재실행 결과 수집 실패]\n${message}`,
+        text: `[노트북 실행 참고자료]\n학생이 저장한 결과와 앱 재실행 결과를 참고자료로 활용하세요. 재실행 중 오류가 발생한 부분은 제출 코드와 저장 결과를 함께 검토해 판단하세요.\n${savedNotebookFallback(notebook.filepath)}\n\n[앱 재실행 결과 수집 실패]\n${message}`,
         attachments: [],
         executionSucceeded: false,
         executionError: message,
@@ -616,7 +706,7 @@ export async function buildNotebookExecutionEvidence(
 function pythonScriptEvidence(stdout: string, stderr: string, exitCode: number): string {
   const lines = [
     '[Python 파일 실행 참고자료]',
-    '앱 재실행 결과는 참고자료이며 정답으로 간주하지 않습니다. 오류로 확인하지 못한 부분은 제출 코드를 함께 검토하여 채점 기준에 따라 판단하세요.',
+    '앱 재실행 결과를 참고자료로 활용하고, 오류가 발생한 부분은 제출 코드를 함께 검토하여 제시된 기준에 따라 판단하세요.',
     `종료 코드: ${exitCode}`,
     `[stdout]\n${truncate(stdout.trim() || '(출력 없음)', 12000)}`,
   ];
@@ -680,7 +770,7 @@ export async function buildPythonFileExecutionEvidence(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return {
-        text: `[Python 파일 실행 참고자료]\n앱 재실행 결과는 참고자료이며 정답으로 간주하지 않습니다. 실행 오류로 확인하지 못한 부분은 제출 코드를 함께 검토하여 채점 기준에 따라 판단하세요.\n실행 결과 수집 실패: ${message}`,
+        text: `[Python 파일 실행 참고자료]\n앱 재실행 결과를 참고자료로 활용하고, 오류가 발생한 부분은 제출 코드를 함께 검토하여 제시된 기준에 따라 판단하세요.\n실행 결과 수집 실패: ${message}`,
         attachments: [],
         executionSucceeded: false,
         executionError: message,

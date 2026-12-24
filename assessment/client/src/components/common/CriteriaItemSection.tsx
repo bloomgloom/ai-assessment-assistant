@@ -9,7 +9,7 @@ interface CriteriaItemSectionProps {
   generating?: boolean;
   generateDisabled?: boolean;
   onGenerate?: () => void;
-  onAdd: () => void;
+  onAdd?: () => void;
 }
 
 export function CriteriaItemSection({

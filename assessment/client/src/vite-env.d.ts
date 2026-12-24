@@ -29,6 +29,7 @@ interface Window {
     setDisplaySleepPrevention?: (enabled: boolean) => Promise<boolean>;
     saveFile?: (filename: string, data: ArrayBuffer) => Promise<DesktopSaveFileResult>;
     openFiles?: (options?: DesktopOpenFilesOptions) => Promise<DesktopOpenFilesResult>;
+    linkLessonSources?: () => Promise<string[]>;
     openDirectory?: () => Promise<{ canceled: boolean; path?: string }>;
   };
 }

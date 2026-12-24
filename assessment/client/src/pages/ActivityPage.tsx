@@ -1,3 +1,5 @@
+import { activityProgressForLesson, lessonNumbers, nextActivityLessonNo, type ActivityLessons } from '../../../server/src/services/activityRules';
+import { hasMaterials, type PlanSources } from '../lib/lessonSources';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { PageLayout } from '../components/common/PageLayout';
@@ -28,10 +30,10 @@ import { ContentHistoryCell } from '../features/records/ContentHistoryCell';
 import { type RecordsFindField, type RecordsFindTarget } from '../features/records/recordsFind';
 import { findTargetClass, useRecordsFindTarget } from '../features/records/useRecordsFindTarget';
 
-interface ActivityDate { id: number; activity_date: string; lesson_no: number; progress: string; journal: string; source_mode: string; pending_file_count: number; updated_at?: string }
+interface ActivityDate { id: number; activity_date: string; lesson_no: ActivityLessons; progress: string; journal: string; source_mode: string; pending_file_count: number; updated_at?: string }
 interface ActivityFile { id: number; filename: string; summarized_at: string }
 interface StudentRow { id: number; student_num: number; name: string; summary: string; saved_summary: string; manually_edited?: number; is_absent: number; observation: string; topic: string; plus_text: string; minus_text: string; interesting_text: string; semester_summary?: string; files: ActivityFile[] }
-interface PlanRow { lessonNo: number; progress: string; kind: string }
+interface PlanRow extends PlanSources { lessonNo: number; progress: string }
 interface PendingActivityImport { file?: File; folderPath?: string; selectedDate: string; allowDateFolders: boolean }
 type ActivityView = 'activity' | 'observation' | 'reflection' | 'comprehensive';
 const activityFindTypes: Array<{ value: ActivityView; label: string }> = [
@@ -345,7 +347,7 @@ export default function ActivityPage() {
     setRosterStudents(current => current.map(row => row.id === studentId ? { ...row, semester_summary: value } : row));
     setTables(current => Object.fromEntries(Object.entries(current).map(([dateId, rows]) => [dateId, rows.map(row => row.id === studentId ? { ...row, semester_summary: value } : row)])));
   };
-  const planProgress = (lessonNo: number) => planRows.find(row => Number(row.lessonNo) === Number(lessonNo))?.progress || '';
+  const planProgress = (lessons: ActivityLessons) => activityProgressForLesson(planRows, lessons);
   const insertDate = (index: number) => {
     if (excelMode || editingLocked) return;
     const previous = dates[index - 1];
@@ -354,7 +356,7 @@ export default function ActivityPage() {
       ? new Date(new Date(`${following.activity_date}T12:00:00`).getTime() - 86400000).toISOString().slice(0, 10)
       : nextDateAfter();
     while (dates.some(item => item.activity_date === date)) date = nextDateAfter(date);
-    const lessonNo = previous ? Number(previous.lesson_no) + 1 : Math.max(1, Number(following?.lesson_no || 2) - 1);
+    const lessonNo = previous ? nextActivityLessonNo(previous.lesson_no) : Math.max(1, (lessonNumbers(following?.lesson_no)[0] || 2) - 1);
     const draft: ActivityDate = { id: -Date.now(), activity_date: date, lesson_no: lessonNo, progress: planProgress(lessonNo), journal: '', source_mode: 'app', pending_file_count: 0 };
     setDates(current => [...current.slice(0, index), draft, ...current.slice(index)]);
     setTables(current => ({ ...current, [String(draft.id)]: structuredClone(rosterStudents) }));
@@ -366,7 +368,7 @@ export default function ActivityPage() {
     setDates(current => current.map(date => {
       if (date.id !== id) return date;
       const next = { ...date, ...patch };
-      if (patch.lesson_no != null) next.progress = planProgress(Number(patch.lesson_no));
+      if (patch.lesson_no != null) next.progress = planProgress(patch.lesson_no);
       return next;
     }));
   };
@@ -375,8 +377,8 @@ export default function ActivityPage() {
     return recordActions.save({
       hasChanges: isDirty,
       validate: () => {
-        if (dates.some(date => !/^\d{4}-\d{2}-\d{2}$/.test(date.activity_date) || Number(date.lesson_no) <= 0)) {
-          return '날짜와 차시를 확인해 주세요.';
+        if (dates.some(date => !/^\d{4}-\d{2}-\d{2}$/.test(date.activity_date) || !lessonNumbers(date.lesson_no).length)) {
+          return '날짜와 차시를 확인해 주세요. 여러 차시는 쉼표로 구분하세요. 예: 1, 2';
         }
         if (new Set(dates.map(date => date.activity_date)).size !== dates.length) {
           return '같은 날짜의 수업을 두 번 만들 수 없습니다.';
@@ -554,7 +556,7 @@ export default function ActivityPage() {
     const targetStudentIds = selectedStudentIds.size ? [...selectedStudentIds] : students.map(student => student.id);
     const targetSet = new Set(targetStudentIds);
     const requests: ActivityGenerationRequest[] = [];
-    const isExcluded = (date: ActivityDate) => planRows.find(plan => plan.lessonNo === date.lesson_no)?.kind === '제외';
+    const isExcluded = (date: ActivityDate) => !lessonNumbers(date.lesson_no).some(n => hasMaterials(planRows.find(plan => plan.lessonNo === n)));
     const excludedDateIds = new Set(dates.filter(isExcluded).map(date => date.id));
     if (views.has('activity')) {
       const selectedDateRows = selectedDateRow ? (tables[String(selectedDateRow.id)] || []) : [];
@@ -570,7 +572,7 @@ export default function ActivityPage() {
     }
     if (views.has('comprehensive')) requests.push({ mode: 'semester', targets: targetStudentIds.map(studentId => ({ studentId })) });
     if (!requests.length || !requests.some(request => request.targets.length)) {
-      return alert(selectedDateRow && isExcluded(selectedDateRow) ? '이 차시는 제외로 설정되어 AI 요약을 요청하지 않습니다.' : '요청할 활동 기록이 없습니다.');
+      return alert(selectedDateRow && isExcluded(selectedDateRow) ? '이 날짜에 지정된 수업 자료가 없어 AI 요약을 요청하지 않습니다.' : '요청할 활동 기록이 없습니다.');
     }
     const hasLockedTarget = requests.some(request => request.targets.some(target =>
       isAiCellLocked(classId, target.studentId, 'activity', request.mode === 'semester' ? '__ACTIVITY_SEMESTER__' : String(target.activityDateId || ''))
@@ -578,7 +580,7 @@ export default function ActivityPage() {
     if (hasLockedTarget) return alert('배치 작업 진행중인 셀이 포함되어 있습니다. 해당 배치 결과를 먼저 확인하세요.');
     const label = requests.map(request => request.mode === 'semester' ? '활동 종합' : '활동 기록').join('/');
     const eligibleStudentCount = new Set(requests.flatMap(request => request.targets.map(target => target.studentId))).size;
-    if (!confirm(`${eligibleStudentCount}명 대상 ${label} ${requestMode === 'batch' ? 'Claude 배치 요청' : '생성'}을 실행하시겠습니까?`)) return;
+    if (!confirm(`${eligibleStudentCount}명 대상 ${label} ${requestMode === 'batch' ? '배치 요청' : '생성'}을 실행하시겠습니까?`)) return;
     const args = {
       classId,
       classLabel: `${selectedClass.year}학년도 ${selectedClass.semester}학기 ${selectedClass.grade}학년 ${selectedClass.subject} ${selectedClass.room}`,
@@ -765,9 +767,9 @@ export default function ActivityPage() {
       <span className="text-[11px] text-gray-400">날짜</span>
       <input type="date" className="input h-full min-h-7 min-w-0 px-1.5 py-0 text-xs disabled:bg-gray-100" disabled={excelMode || editingLocked} value={date.activity_date} onChange={event => updateDate(date.id, { activity_date: event.target.value })}/>
       <span className="text-[11px] text-gray-400">차시</span>
-      <input type="number" min="1" className="input h-full min-h-7 w-full min-w-0 px-1.5 py-0 text-xs disabled:bg-gray-100" disabled={excelMode || editingLocked} value={date.lesson_no} onChange={event => updateDate(date.id, { lesson_no: Math.max(1, Number(event.target.value) || 1) })}/>
+      <input type="text" placeholder="예: 1, 2" aria-label="차시 (쉼표로 구분)" className="input h-full min-h-7 w-full min-w-0 px-1.5 py-0 text-xs disabled:bg-gray-100" disabled={excelMode || editingLocked} value={date.lesson_no} onChange={event => updateDate(date.id, { lesson_no: event.target.value })}/>
       <span className="text-[11px] text-gray-400">진도</span>
-      <div className="h-full min-h-7 min-w-0 overflow-auto rounded border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-600">{date.progress || '진도 없음'}</div>
+      <div className="h-full min-h-7 min-w-0 overflow-auto whitespace-pre-line rounded border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-600">{date.progress || '진도 없음'}</div>
       <span className="text-[11px] text-gray-400">일지</span>
       {excelMode ? <div className="h-full min-h-0 overflow-auto whitespace-pre-wrap rounded border border-gray-200 bg-gray-50 px-2 py-1">{date.journal || '-'}</div> : <StableTextarea className="textarea h-full min-h-0 w-full resize-none px-2 py-1 text-xs" value={date.journal || ''} readOnly={editingLocked} tabIndex={editingLocked ? -1 : undefined} onChange={event => updateDate(date.id, { journal: event.target.value })}/>}
     </div>

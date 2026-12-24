@@ -40,11 +40,12 @@ export function HeaderColumnFilter({ allLabel, onChange, children, ...props }: H
   </HeaderFilterSelect>;
 }
 
-export function HeaderActionMenu({ label, icon, disabled, submenu, children }: {
+export function HeaderActionMenu({ label, icon, disabled, submenu, hideTooltip, children }: {
   label: string;
   icon: ReactNode;
   disabled?: boolean;
   submenu?: boolean;
+  hideTooltip?: boolean;
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -84,7 +85,7 @@ export function HeaderActionMenu({ label, icon, disabled, submenu, children }: {
         }
       }}
     >
-      <Tooltip content={nested ? undefined : label} align="end"
+      <Tooltip content={nested || hideTooltip ? undefined : label} align="end"
         className={`${nested ? 'w-full' : ''} ${open ? '[&>[role=tooltip]]:hidden' : ''}`}>
         <button ref={triggerRef} type="button" className={nested ? 'toolbar-menu-item' : 'toolbar-action'} disabled={disabled}
           role={nested ? 'menuitem' : undefined}

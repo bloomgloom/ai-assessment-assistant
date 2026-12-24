@@ -1,5 +1,6 @@
 import assert from 'assert';
 import { once } from 'events';
+import { mock } from 'node:test';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -7,21 +8,23 @@ import AdmZip from 'adm-zip';
 import ExcelJS from 'exceljs';
 import express from 'express';
 import { entriesFromFolder, entriesFromImportSource, entriesFromZip } from './importEntries';
+import { lessonSourcePath } from './lessonSourcePath';
 import { WorkbookGateway } from './lessonPlanExcel';
 import { matchStudentsByPath } from './studentMatcher';
 import { ArtifactImportService } from './artifactImportService';
 import { parseActivityReflectionCsv } from './activityReflectionCsv';
 import { activityDateFromPath, importDateFolders, isReflectionImportPath } from './activityImportPaths';
-import { activityFilenameDecision, activityProgressForLesson, appendActivityFilename, nextActivityLessonNo } from './activityRules';
+import { lessonValue, activityFilenameDecision, activityKindPrompts, planMaterials, planPaths, activityProgressForLesson, appendActivityFilename, nextActivityLessonNo } from './activityRules';
 
 async function createAnonymousJournalFixture(filepath: string) {
   const workbook = new ExcelJS.Workbook();
   const plans = workbook.addWorksheet('진도');
-  plans.addRow(['차시', '진도', '내용', '메모', '종류', '산출물', '프롬프트']);
-  plans.addRow([1, '도입', '익명 예제 시작', '', '개념', 'reference-01.txt', '사실만 기록한다.']);
-  plans.addRow([2, '실습', '익명 예제 수행', '', '실습', 'reference-02.ipynb', '완료 단계를 쓴다.']);
-  plans.addRow([2, '보충 실습', '진도가 늦은 경우의 중복 차시', '', '실습', 'reference-02.ipynb', '변경 사항을 쓴다.']);
-  plans.addRow([3, '안내', '', '', '제외', '', '']);
+  plans.addRow(['차시', '진도', '내용', '프롬프트', '개념', '실습', '응용', '탐구', '기타']);
+  plans.addRow([1, '도입', '익명 예제 시작', '사실만 기록한다.', '/fixtures/reference-01.txt']);
+  plans.addRow([2, '실습', '익명 예제 수행', '완료 단계를 쓴다.', '', '/fixtures/reference-02.ipynb']);
+  plans.addRow([2, '보충 실습', '진도가 늦은 경우의 중복 차시', '변경 사항을 쓴다.', '', '', '/fixtures/reference-02.ipynb']);
+  plans.addRow([3, '안내']);
+  for (let n = 4; n <= 100; n++) plans.addRow([{ formula: 'ROW()-1', result: n }]);
 
   const room = workbook.addWorksheet('1');
   room.getCell('A6').value = 1; room.getCell('B6').value = 1; room.getCell('C6').value = 1;
@@ -40,6 +43,155 @@ async function createAnonymousJournalFixture(filepath: string) {
   room.getCell('G3').value = { formula: 'F3+1', result: 2 };
   room.getCell('G4').value = { formula: 'XLOOKUP(G3,진도!A:A,진도!B:B)', result: '실습' };
   await workbook.xlsx.writeFile(filepath);
+}
+
+async function testNotebookBatch(root: string, port: number) {
+  const { execute } = await import('./db');
+  const llm = await import('./llm');
+  const evidence = await import('./artifactEvidence');
+  const folder = path.join(root, 'worksheets');
+  fs.mkdirSync(path.join(folder, 'unit'), { recursive: true });
+  const original = path.join(fs.realpathSync(folder), 'unit', 'worksheet.ipynb');
+  fs.writeFileSync(path.join(folder, 'worksheet.ipynb'), 'wrong file');
+  fs.writeFileSync(path.join(folder, 'sample.html'), '<p>reference-html</p>');
+  const notebook = (source: string) => JSON.stringify({
+    nbformat: 4, nbformat_minor: 4,
+    metadata: { kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' } },
+    cells: [{ cell_type: 'code', metadata: {}, execution_count: null, outputs: [], source }],
+  });
+  fs.writeFileSync(original, notebook('raise RuntimeError("worksheet-only")'));
+  assert.equal(lessonSourcePath(original), original);
+  assert.equal(lessonSourcePath('unit/worksheet.ipynb'), '');
+  assert.equal(lessonSourcePath(folder), '');
+  assert.equal(lessonSourcePath(path.join(folder, 'missing', 'worksheet.ipynb')), '');
+  await execute(`INSERT INTO lesson_plans(id,year,semester,grade,subject,lesson_no,concept_files,practice_files,prompt)
+    VALUES('plan',2099,1,2,'테스트',1,?,?,'이번 수업 지시')`, [[original, path.join(folder, 'sample.html')].join('\n'), original]);
+  await execute("INSERT INTO lesson_plans(id,year,semester,grade,subject,lesson_no) VALUES('empty',2099,1,2,'테스트',0)");
+  const second = path.join(folder, 'second.html');
+  fs.writeFileSync(second, '<p>second-reference</p>');
+  await execute(`UPDATE lesson_plans SET progress='첫 진도' WHERE id='plan'`);
+  await execute(`INSERT INTO lesson_plans(id,year,semester,grade,subject,lesson_no,progress,application_files,prompt)
+    VALUES('second',2099,1,2,'테스트',2,'둘째 진도',?,'추가 수업 지시')`, [[original, second].join('\n')]);
+  await execute("UPDATE lesson_plans SET practice_files=?, application_files='1' WHERE id='plan'", [original + '\n1\n2']);
+  await execute("UPDATE lesson_plans SET application_files=? WHERE id='second'", [[original, second, '1'].join('\n')]);
+  await execute("INSERT INTO lesson_plans(id,year,semester,grade,subject,lesson_no,practice_files,progress) VALUES('code',2099,1,2,'테스트',3,'1','코딩')");
+  const url = `http://127.0.0.1:${port}/1/dates`;
+  for (const body of [{ date: '2099-08-12', lessonNo: '1,2' }, { date: '2099-08-13' }]) {
+    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    assert.ok(response.ok, await response.text());
+  }
+  const dates = await (await fetch(url)).json() as Array<{lesson_no: string | number; progress: string}>;
+  assert.equal(dates[1].lesson_no, '1, 2');
+  assert.equal(dates[1].progress, '첫 진도\n둘째 진도');
+  assert.equal(dates[2].lesson_no, 3);
+  await execute("INSERT INTO class_students(id,class_id,student_num,name) VALUES(2,1,20102,'라마바')");
+  const targets = [1, 2].map(studentId => ({ studentId, activityDateId: 2 }));
+  for (const { studentId } of targets) {
+    const filename = `answer${studentId}.ipynb`;
+    const filepath = path.join(root, filename);
+    fs.writeFileSync(filepath, notebook(`print(700 + ${studentId})`));
+    await execute('INSERT INTO activity_files(student_id,activity_date_id,filename,filepath) VALUES(?,2,?,?)', [studentId, filename, filepath]);
+  }
+
+  const fakeBatch: typeof llm.createAnthropicMessageBatch = async () => ({ id: crypto.randomUUID(), processing_status: 'in_progress' });
+  const direct = mock.method(llm, 'callLLM', async (_prompt: import('./llm').LLMPrompt) => JSON.stringify({ summary: '테스트' }));
+  const batchParams = mock.method(llm, 'buildAnthropicMessageParams');
+  const submit = mock.method(llm, 'createAnthropicMessageBatch', fakeBatch);
+  const runNotebook: typeof evidence.buildNotebookExecutionEvidence = process.env.RUN_NOTEBOOK_INTEGRATION_TEST === '1'
+    ? evidence.buildNotebookExecutionEvidence
+    : async file => ({
+        text: file.filename === 'answer1.ipynb' ? '701' : '702', attachments: [], executionSucceeded: true,
+      });
+  const execution = mock.method(evidence, 'buildNotebookExecutionEvidence', runNotebook);
+  const reads = mock.method(fs, 'readFileSync');
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/1/batch`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'date', targets: [...targets, { studentId: 1, activityDateId: 1 }] }),
+    });
+    const events = await response.text();
+    assert.match(events, /"type":"submitted"/);
+    assert.match(events, /"requestCount":2/);
+    assert.equal(reads.mock.calls.filter(call => call.arguments[0] === original).length, 1);
+    assert.deepEqual(execution.mock.calls.map(call => call.arguments[0].filename), ['answer1.ipynb', 'answer2.ipynb']);
+    for (const call of execution.mock.calls) assert.ok(call.arguments[1].every(file => file.filepath !== original));
+    assert.equal(submit.mock.callCount(), 1);
+    const requests = submit.mock.calls[0].arguments[1];
+    assert.equal(requests.length, 2);
+    requests.forEach((request, index) => {
+      const prompt = JSON.stringify(request.params);
+      assert.equal(prompt.split('worksheet-only').length, 2);
+      assert.match(prompt, /reference-html/);
+      assert.ok(!prompt.includes(folder));
+      const input = batchParams.mock.calls[index].arguments[0];
+      assert.ok(typeof input !== 'string');
+      const text = [input.system, ...input.user].join('\n');
+      assert.ok(!input.system.includes('[학생 산출물 전체]'));
+      assert.equal(input.user[0], '[학생 산출물 전체]');
+      assert.ok(text.startsWith('[자료 구성 및 작성 지침]'));
+      assert.doesNotMatch(text.split('[공통 기준]')[0], /진행도|재제출|5\/5/);
+      const sections = [
+        '차시별 수업 자료와 학생 산출물이 제공된다.',
+        '파일을 제공하지 않은 수업 자료는 진도, 내용, 수업 일지로 대응하는 학생 산출물을 찾고, 학생 산출물만으로 쓴다.',
+        '한 수업 자료에 대응하는 학생 산출물이 여러 개이면 함께 보고 하나로 쓴다.',
+        '같은 수업 자료가 여러 차시에 나오면 하나로 보고 한 번만 쓴다.',
+        '기록할 활동은 수업 자료가 정한다.', '문제를 해결한 코드와 답은 수업 자료와 같아도 학생의 수행이며, 비어 있는 부분은 수행하지 않은 것이다.',
+        '차시별 프롬프트가 이와 다르면 차시별 프롬프트를 따른다.',
+        '진도와 수업 일지는 그날의 활동을 파악하는 자료로 쓴다.',
+        '[공통 기준]', '[개념 기준]', '[실습 기준]', '[응용 기준]',
+        '[수업 날짜]', '[진도]', '[수업 일지]', '[1차시]', '프롬프트: 이번 수업 지시',
+        '[수업 자료 1-1]\n종류: 개념, 실습\n파일: 아래 내용', 'worksheet-only',
+        '[수업 자료 1-2]\n종류: 개념\n파일: 아래 내용', 'reference-html',
+        '[수업 자료 1-3]\n종류: 실습, 응용\n파일: 제공하지 않음',
+        '[수업 자료 1-4]\n종류: 실습\n파일: 제공하지 않음',
+        '[2차시]', '추가 수업 지시', '[수업 자료 2-1]\n종류: 응용\n파일: [수업 자료 1-1]와 같은 파일',
+        '[수업 자료 2-2]\n종류: 응용\n파일: 아래 내용', 'second-reference',
+        '[수업 자료 2-3]\n종류: 응용\n파일: 제공하지 않음',
+        '[학생 산출물 전체]', '[학생 산출물 1]', `print(700 + ${index + 1})`, '[학생 산출물 1 실행 결과]',
+      ];
+      let cursor = 0;
+      for (const section of sections) {
+        const at = text.indexOf(section, cursor);
+        assert.ok(at >= cursor, `Missing or misplaced: ${section}`);
+        cursor = at + section.length;
+      }
+      assert.equal(text.split('[개념 기준]').length, 2);
+      assert.doesNotMatch(prompt, /탐구 기준|기타 기준|unit\//);
+      assert.ok(prompt.includes(`print(700 + ${index + 1})`));
+      assert.ok(prompt.includes(String(701 + index)));
+      assert.ok(!prompt.includes(`print(700 + ${2 - index})`));
+    });
+    const immediate = await fetch(`http://127.0.0.1:${port}/1/generate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'date', targets }),
+    });
+    assert.match(await immediate.text(), /"type":"progress"/);
+    assert.equal(direct.mock.callCount(), 2);
+    const code = path.join(root, 'code.js');
+    fs.writeFileSync(code, 'console.log(1234)');
+    await execute("INSERT INTO activity_files(student_id,activity_date_id,filename,filepath) VALUES(1,3,'code.js',?)", [code]);
+    for (const route of ['generate', 'batch']) {
+      const response = await fetch(`http://127.0.0.1:${port}/1/${route}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'date', targets: [1, 3].map(activityDateId => ({ studentId: 1, activityDateId })) }),
+      });
+      assert.match(await response.text(), route === 'generate' ? /"type":"progress"/ : /"requestCount":1/);
+    }
+    assert.equal(direct.mock.callCount(), 3);
+    const numbered = direct.mock.calls[2].arguments[0];
+    assert.ok(typeof numbered !== 'string');
+    const numberOnly = [numbered.system, ...numbered.user].join('\n');
+    assert.match(numberOnly, /\[수업 자료 3-1\]\n종류: 실습\n파일: 제공하지 않음/);
+    assert.match(numberOnly, /console.log\(1234\)/);
+    assert.doesNotMatch(numberOnly, /파일: 아래 내용|\[개념 기준\]|\[응용 기준\]/);
+    assert.deepEqual(direct.mock.calls.map(call => call.arguments[0]), batchParams.mock.calls.map(call => call.arguments[0]));
+  } finally {
+    direct.mock.restore();
+    batchParams.mock.restore();
+    reads.mock.restore();
+    execution.mock.restore();
+    submit.mock.restore();
+  }
 }
 
 async function testFolderImportWithMatchingFilenames(root: string) {
@@ -129,6 +281,7 @@ async function testFolderImportWithMatchingFilenames(root: string) {
     assert.equal(reflectionImport.results.length, 1);
     assert.equal(reflectionImport.results[0].status, 'read_error');
     assert.match(reflectionImport.results[0].reason, /성찰\.csv.*머리글이 올바르지 않습니다/);
+    await testNotebookBatch(root, address.port);
   } finally {
     server.close();
     closeDb();
@@ -138,6 +291,9 @@ async function testFolderImportWithMatchingFilenames(root: string) {
 }
 
 async function main() {
+  assert.equal(lessonValue('1,  2 , 1'), '1, 2');
+  assert.equal(lessonValue('1,,2'), null);
+  assert.equal(nextActivityLessonNo('2, 1'), 3);
   assert.equal(nextActivityLessonNo(undefined), 1);
   assert.equal(nextActivityLessonNo(1), 2);
   assert.equal(nextActivityLessonNo(2), 3);
@@ -157,9 +313,10 @@ async function main() {
 
     const reader = await WorkbookGateway.open(xlsxPath);
     const planRows = reader.readPlans();
-    assert.equal(planRows[0].sourceFiles, 'reference-01.txt');
+    assert.equal(planRows[0].concept_files, '/fixtures/reference-01.txt');
     assert.deepEqual(planRows.map(row => row.lessonNo), [1, 2, 2, 3]);
-    assert.equal(planRows[3].kind, '제외');
+    assert.equal(planRows[2].application_files, '/fixtures/reference-02.ipynb');
+    assert.deepEqual(planPaths(planRows[3]), []);
     const dates = reader.readClassroom('1강의실');
     assert.equal(dates[0].date, '2099-08-11');
     assert.equal(dates[0].progress, '도입');
@@ -174,7 +331,7 @@ async function main() {
       students: [{ id: 1, classNum: 2, seatNum: 1, name: '익명학생' }],
       dates: [
         { date: '2099-08-11', lessonNo: 1, progress: '도입', journal: '수업 일지', observations: new Map([[1, { isAbsent: false, note: '관찰 내용' }]]) },
-        { date: '2099-08-12', lessonNo: 1, progress: '도입', journal: '진도 지연', observations: new Map([[1, { isAbsent: true, note: '' }]]) },
+        { date: '2099-08-12', lessonNo: '1, 2', progress: '도입\n실습', journal: '진도 지연', observations: new Map([[1, { isAbsent: true, note: '' }]]) },
       ],
     }]);
     fs.writeFileSync(exportedJournalPath, Buffer.from(await exportedGateway.writeBuffer()));
@@ -187,7 +344,7 @@ async function main() {
     assert.equal(exportedRoom.getCell('C6').value, 1);
     assert.equal(exportedRoom.getCell('D6').value, '익명학생');
     assert.equal((exportedRoom.getCell('E2').value as ExcelJS.CellFormulaValue).formula.startsWith('COUNTA('), true);
-    assert.equal((exportedRoom.getCell('E4').value as ExcelJS.CellFormulaValue).formula.startsWith('_xlfn.XLOOKUP('), true);
+    assert.equal((exportedRoom.getCell('E4').value as ExcelJS.CellFormulaValue).formula.includes('_xlfn.TEXTSPLIT('), true);
     assert.equal(exportedRoom.views[0].state, 'frozen');
     assert.equal((exportedRoom.views[0] as any).xSplit, 4);
     assert.equal((exportedRoom.views[0] as any).ySplit, 5);
@@ -202,10 +359,16 @@ async function main() {
     assert.equal((templateDate as Date).getUTCMonth(), 0);
     assert.equal((templateDate as Date).getUTCDate(), 1);
     assert.equal(exportedRoom.getCell('G1').numFmt, 'm"월" d"일"');
-    assert.equal((exportedRoom.getCell('G3').value as ExcelJS.CellFormulaValue).formula, 'F3+1');
-    assert.equal((exportedRoom.getCell('G3').value as ExcelJS.CellFormulaValue).result, 2);
-    assert.equal((exportedRoom.getCell('G4').value as ExcelJS.CellFormulaValue).result, '실습');
-    assert.equal((await WorkbookGateway.open(exportedJournalPath)).readClassroom('1').length, 2);
+    assert.match((exportedRoom.getCell('G3').value as ExcelJS.CellFormulaValue).formula, /TEXTSPLIT\(F3/);
+    assert.equal((exportedRoom.getCell('G3').value as ExcelJS.CellFormulaValue).result, 3);
+    assert.equal((exportedRoom.getCell('G4').value as ExcelJS.CellFormulaValue).result, '안내');
+    const exportedDates = (await WorkbookGateway.open(exportedJournalPath)).readClassroom('1');
+    assert.equal(exportedDates.length, 2);
+    assert.equal(exportedDates[1].lessonNo, '1, 2');
+    const sequential = WorkbookGateway.createPlan(planRows.slice(0, 2));
+    const sequentialBook = new ExcelJS.Workbook();
+    await sequentialBook.xlsx.load(await sequential.writeBuffer());
+    assert.equal(sequentialBook.getWorksheet('진도')!.getCell('A3').formula, 'ROW()-1');
 
     const planOnlyPath = path.join(root, 'progress.xlsx');
     fs.writeFileSync(planOnlyPath, Buffer.from(await WorkbookGateway.createPlan(planRows).writeBuffer()));
@@ -213,8 +376,25 @@ async function main() {
     await planOnlyWorkbook.xlsx.readFile(planOnlyPath);
     assert.deepEqual(planOnlyWorkbook.worksheets.map(sheet => sheet.name), ['진도']);
     const exportedPlan = planOnlyWorkbook.getWorksheet('진도')!;
-    assert.equal(exportedPlan.getCell('E5').value, '제외');
-    assert.deepEqual(exportedPlan.getCell('E2').dataValidation.formulae, ['"개념,실습,탐구,기타,제외"']);
+    assert.deepEqual((exportedPlan.getRow(1).values as unknown[]).slice(1),
+      ['차시', '진도', '내용', '프롬프트', '개념', '실습', '응용', '탐구', '기타']);
+    exportedPlan.getCell('E4').value = '/fixtures/a/index.html\n/fixtures/b/index.html';
+    exportedPlan.getCell('F4').value = '/fixtures/a/index.html';
+    exportedPlan.getCell('F5').value = 1;
+    exportedPlan.getCell('G5').value = '1, 2\n3';
+    await planOnlyWorkbook.xlsx.writeFile(planOnlyPath);
+    const markedRows = (await WorkbookGateway.open(planOnlyPath)).readPlans();
+    assert.deepEqual(planPaths(markedRows[2]), ['/fixtures/a/index.html', '/fixtures/b/index.html', '/fixtures/reference-02.ipynb']);
+    const kindSettings = { concept_prompt: 'C', practice_prompt: 'P', application_prompt: 'A' };
+    assert.deepEqual(activityKindPrompts([markedRows[2], markedRows[2]], kindSettings),
+      ['[개념 기준]\nC', '[실습 기준]\nP', '[응용 기준]\nA']);
+    assert.deepEqual(planPaths(markedRows[3]), []);
+    assert.deepEqual(planMaterials(markedRows[3]), [
+      { key: '1', kinds: ['실습', '응용'], hasFile: false },
+      { key: '2', kinds: ['응용'], hasFile: false },
+      { key: '3', kinds: ['응용'], hasFile: false },
+    ]);
+    assert.deepEqual(activityKindPrompts([planRows[3]], kindSettings), []);
     assert.equal(exportedPlan.views[0].state, 'frozen');
     assert.equal((exportedPlan.views[0] as any).ySplit, 1);
     assert.equal((exportedPlan.getCell('A1').fill as ExcelJS.FillPattern).fgColor?.argb, 'FFD9D9D9');

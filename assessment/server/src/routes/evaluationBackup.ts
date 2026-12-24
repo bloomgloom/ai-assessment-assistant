@@ -8,7 +8,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import multer from 'multer';
 import { assignmentQueryAll, assignmentQueryOne } from '../services/assignmentDb';
-import { normalizeActivityKind } from '../services/activityRules';
+import { planValues } from '../services/lessonPlanExcel';
+import { PLAN_HEADERS, SOURCE_FIELDS, sourceFields } from '../services/activityRules';
 import { queryAll, queryOne } from '../services/db';
 import { attachmentEntry, backupSheet, evaluationBackupPaths, evaluationWorkbookEntry, isBackupAttachment, loadBackupWorkbook, openBackupZip, readBackupSheet, sendBackup, type BackupCell } from '../services/backupWorkbook';
 import { githubFetchUrl } from '../services/remoteGithub';
@@ -24,9 +25,9 @@ const standards = ['domain_name', 'code', 'content', 'level', 'description', 'cr
 const ratios = ['eval_type', 'name', 'reflected', 'ratio', 'max_score', 'credit', 'sort_order', '자동 생성 지시사항'];
 const ratioChatSheet = '반영비율 AI 채팅';
 const ratioChatColumns = ['AI 채팅'];
-const plans = ['차시', '진도', '내용', '메모', '종류', '산출물', '프롬프트'];
+const plans = PLAN_HEADERS;
 const planLink = ['관리 방식', '파일 링크', '연결 파일명'];
-const activityRecord = ['common_prompt', 'practice_prompt', 'inquiry_prompt', 'concept_prompt', 'other_prompt', 'record_chat'];
+const activityRecord = ['common_prompt', 'practice_prompt', 'inquiry_prompt', 'application_prompt', 'concept_prompt', 'other_prompt', 'record_chat'];
 const activitySummary = ['comprehensive_prompt', 'comprehensive_chat'];
 const comments = ['type', 'title', 'prompt', 'extensions', 'sort_order'];
 const scores = ['item_type', 'name', 'score', 'rubric', 'sort_order'];
@@ -34,7 +35,7 @@ const ai = ['AI 키', 'AI 내용'];
 const config = ['title', 'guide_md', 'guide_url', 'allowed_extensions', 'max_file_size_mb', 'max_files'];
 const resources = ['구분', '표시 이름', 'ZIP 파일명', 'URL', 'MIME 유형'];
 const meta = ['형식', '종류', '학년도', '학기', '학년', '과목', '영역'];
-const sourceFolderHeader = '산출물 원본 폴더';
+
 const assignmentTab = '실시 관리';
 
 type Scope = { year: number; semester: number; grade: number; subject: string; domain: string };
@@ -83,7 +84,7 @@ async function assertArea(scope: Scope, allowNew: boolean) {
 async function exportSubject(book: ExcelJS.Workbook, scope: Scope) {
   const args = subjectArgs(scope);
   const settings = await readSettings(scope);
-  backupSheet(book, '기본정보', [...meta, sourceFolderHeader], [[1, '과목', ...args, '', settings.source_folder || '']]);
+  backupSheet(book, '기본정보', meta, [[1, '과목', ...args, '']]);
   const linked = settings.record_mode === 'excel';
   const planRows = linked ? [] : await readPlanRows(scope, settings);
   const link = settings.source_filepath || settings.excel_path || '';
@@ -107,7 +108,7 @@ async function exportSubject(book: ExcelJS.Workbook, scope: Scope) {
   backupSheet(book, '차시별 진도계획', [...plans, ...planLink], linked
     ? [[...plans.map(() => ''), settings.source_filepath ? '보관 파일 링크' : '외부 파일 링크', link,
       settings.source_filename || path.basename(link)]]
-    : planRows.map(row => [row.lessonNo, row.progress, row.content, row.memo, row.kind, row.sourceFiles, row.prompt, '', '', '']));
+    : planRows.map(row => [...planValues(row), '', '', '']));
   backupSheet(book, '활동기록 기준', activityRecord, [values(settings, activityRecord)]);
   backupSheet(book, '활동종합 기준', activitySummary, [values(settings, activitySummary)]);
   backupSheet(book, '세특 기준', comments, commentRows);
@@ -198,11 +199,6 @@ async function stageFile(staged: string[], directory: string, extension: string,
 }
 
 async function restoreSubject(book: ExcelJS.Workbook, scope: Scope) {
-  const [[, sourceFolderCell]] = readBackupSheet(book, '기본정보', ['형식', sourceFolderHeader]);
-  const sourceFolder = String(sourceFolderCell);
-  if (sourceFolder && (!path.isAbsolute(sourceFolder) || sourceFolder.includes('\0'))) {
-    throw new Error('산출물 원본 폴더의 연결 경로가 올바르지 않습니다.');
-  }
   const standardRows = readBackupSheet(book, '성취 기준', standards);
   const ratioRows = readBackupSheet(book, '반영비율-만점관리', ratios);
   const planRows = readBackupSheet(book, '차시별 진도계획', [...plans, ...planLink]);
@@ -221,7 +217,10 @@ async function restoreSubject(book: ExcelJS.Workbook, scope: Scope) {
   } else if (planRows.some(row => row.slice(plans.length).some(value => value !== ''))) {
     throw new Error('차시별 진도계획의 관리 방식을 확인하세요.');
   }
-  const recordRows = readBackupSheet(book, '활동기록 기준', activityRecord);
+  // Older backups omit the application criterion. Preserve it on restore.
+  const recordColumns = Object.values(book.getWorksheet('활동기록 기준')?.getRow(1).values ?? {}).includes('application_prompt')
+    ? activityRecord : activityRecord.filter(column => column !== 'application_prompt');
+  const recordRows = readBackupSheet(book, '활동기록 기준', recordColumns);
   const summaryRows = readBackupSheet(book, '활동종합 기준', activitySummary);
   const commentRows = readBackupSheet(book, '세특 기준', comments);
   if (recordRows.length !== 1 || summaryRows.length !== 1) throw new Error('활동 기준 시트에는 각 설정이 한 행씩 있어야 합니다.');
@@ -246,15 +245,15 @@ async function restoreSubject(book: ExcelJS.Workbook, scope: Scope) {
     ...row.slice(0, 5), numeric(row[5], '학점'), index,
     existingStandardSources.find(source => source.code === row[1] && source.domain_name === row[0])?.source_filename ?? '',
   ]);
-  const restoredPlans = (linkMode ? [] : planRows).map(([lesson, progress, content, memo, kind, source, prompt], index) => [
-    randomUUID(), numeric(lesson, '차시'), progress, content, memo, normalizeActivityKind(String(kind)), source, prompt, index,
+  const restoredPlans = (linkMode ? [] : planRows).map(([lesson, progress, content, prompt, ...files], index) => [
+    randomUUID(), numeric(lesson, '차시'), progress, content, prompt, ...Object.values(sourceFields(files)), index,
   ]);
   for (const row of commentRows) {
     if (!['세특', '종합'].includes(String(row[0]))) throw new Error('세특 기준 시트의 유형을 확인하세요.');
     numeric(row[4], '정렬 순서');
   }
-  const settingsColumns = [...activityRecord, ...activitySummary, 'record_mode', 'source_folder', 'source_filename', 'source_filepath', 'excel_path'];
-  const settingsValues = [...recordRows[0], ...summaryRows[0], linkMode ? 'excel' : 'app', sourceFolder, linkName,
+  const settingsColumns = [...recordColumns, ...activitySummary, 'record_mode', 'source_filename', 'source_filepath', 'excel_path'];
+  const settingsValues = [...recordRows[0], ...summaryRows[0], linkMode ? 'excel' : 'app', linkName,
     linkMode === '보관 파일 링크' ? link : '', linkMode === '외부 파일 링크' ? link : ''];
 
   const statements = [
@@ -275,7 +274,7 @@ async function restoreSubject(book: ExcelJS.Workbook, scope: Scope) {
   if (!linkMode) {
     statements.push(sql(`DELETE FROM lesson_plans WHERE ${subjectWhere}`, args));
     insertRows(statements, 'lesson_plans', subjectColumns, args,
-      ['id', 'lesson_no', 'progress', 'content', 'memo', 'kind', 'source_files', 'prompt', 'sort_order'], restoredPlans);
+      ['id', 'lesson_no', 'progress', 'content', 'prompt', ...SOURCE_FIELDS, 'sort_order'], restoredPlans);
   }
   return statements;
 }
