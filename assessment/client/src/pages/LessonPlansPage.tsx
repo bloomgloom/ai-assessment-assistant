@@ -255,11 +255,16 @@ export default function LessonPlansPage({ embeddedSubject, embeddedTab }: Lesson
   const handleSave = async () => {
     if (!selected) return;
     if (!hasSaveChanges(isDirty)) return;
+    const request = planRequest.current;
     setSaving(true);
     try {
       await lessonPlansApi.saveSettings(selected, settings as any);
       if (settings.record_mode === 'app') await lessonPlansApi.savePlans(selected, rows);
-      await load(selected);
+      // Keep the submitted snapshot without reopening the journal or checking source files.
+      if (request === planRequest.current) {
+        setSavedSettings(settings);
+        if (settings.record_mode === 'app') setSavedRows(rows);
+      }
       alert('저장되었습니다.');
     } catch (error: any) { alert(error?.response?.data?.error || '저장하지 못했습니다.'); }
     finally { setSaving(false); }
